@@ -26,26 +26,32 @@ from ..ai_provider import GroqAiProvider
 logger = logging.getLogger("shaliach.worker.social_collab")
 
 SOCIAL_NICHES = [
-    "creative studio",
-    "video production",
-    "podcast",
-    "digital agency",
-    "media creator",
-    "lifestyle brand",
+    # Commercial Brands & E-Commerce (Active sponsorship & partnership budgets)
+    "apparel brand",
+    "skincare brand",
     "fitness brand",
-    "web designer",
+    "lifestyle brand",
+    "specialty coffee brand",
+    "supplement brand",
+    "jewelry brand",
+    "streetwear brand",
+    "beauty cosmetics",
+    "luxury home decor",
+    "sustainable fashion",
+    "organic food beverage",
+    # Media & Creative Production (Commercial clients)
+    "creative production studio",
+    "commercial video production",
+    "podcast network",
+    "influencer agency",
     "ecommerce founder",
-    "growth marketer",
-    "motion design",
-    "3d animation",
-    "shopify agency",
 ]
 
 PLATFORM_KEYS = ["instagram", "tiktok", "twitter", "youtube", "linkedin"]
 
 
 async def auto_discover_social_leads(ctx: dict) -> dict:
-    """Scheduled task: Discovers fresh collab leads across rotating social platforms."""
+    """Scheduled task: Discovers fresh collab leads across rotating social platforms with deep page offsets."""
     redis = get_redis()
     is_paused = await redis.get("autopilot:social:paused")
     if is_paused:
@@ -58,7 +64,14 @@ async def auto_discover_social_leads(ctx: dict) -> dict:
     niche = SOCIAL_NICHES[(idx // len(PLATFORM_KEYS)) % len(SOCIAL_NICHES)]
     await redis.set("autopilot:social_rotation_idx", str(idx + 1))
 
-    logger.info(f"Social Scraper running for platform='{platform}', niche='{niche}'")
+    # Deep pagination tracking: advance 1 to 8 so we continuously find brand-new leads
+    page_key = f"autopilot:social_page:{platform}:{niche.replace(' ', '_')}"
+    current_page = int(await redis.get(page_key) or 1)
+    if current_page > 8:
+        current_page = 1
+    await redis.set(page_key, str(current_page + 1))
+
+    logger.info(f"Social Scraper running for platform='{platform}', niche='{niche}', page={current_page}")
 
     async with async_session_factory() as db:
         scraper = SocialScraperService(db=db)
@@ -67,6 +80,7 @@ async def auto_discover_social_leads(ctx: dict) -> dict:
             platform_key=platform,
             limit=8,
             save_to_db=True,
+            page=current_page,
         )
 
         leads = result.get("leads", [])
@@ -79,7 +93,7 @@ async def auto_discover_social_leads(ctx: dict) -> dict:
                 sample_leads=leads[:4],
             )
 
-    return {"status": "completed", "platform": platform, "niche": niche, "found": len(leads)}
+    return {"status": "completed", "platform": platform, "niche": niche, "page": current_page, "found": len(leads)}
 
 
 async def auto_drip_social_outreach(ctx: dict) -> dict:

@@ -146,12 +146,13 @@ class LeadFinderService:
         limit: int = 25,
         save_to_db: bool = False,
         lead_list_id: str | None = None,
+        page: int = 1,
     ) -> dict[str, Any]:
-        """Discover business leads and deeply crawl their websites for verified contact info."""
+        """Discover business leads and deeply crawl their websites for verified contact info with deep page tracking."""
         niche_clean = niche.strip().lower()
         location_clean = location.strip()
 
-        logger.info(f"Starting lead discovery for '{niche}' in '{location}' (limit: {limit})")
+        logger.info(f"Starting lead discovery for '{niche}' in '{location}' (limit: {limit}, page: {page})")
 
         # 1. Gather raw business candidates from multiple free engines
         candidates: list[dict[str, Any]] = []
@@ -166,7 +167,7 @@ class LeadFinderService:
                 pass
 
         if serper_key:
-            serper_candidates = await self._query_serper(niche_clean, location_clean, limit * 2, serper_key)
+            serper_candidates = await self._query_serper(niche_clean, location_clean, limit * 2, serper_key, page=page)
             candidates.extend(serper_candidates)
 
         # A2. Check if user configured optional Brave Search key (2,000 free queries/month, $0, no CC)
@@ -179,17 +180,17 @@ class LeadFinderService:
                 pass
 
         if brave_key and len(candidates) < limit * 2:
-            brave_candidates = await self._query_brave(niche_clean, location_clean, (limit * 2) - len(candidates), brave_key)
+            brave_candidates = await self._query_brave(niche_clean, location_clean, (limit * 2) - len(candidates), brave_key, page=page)
             candidates.extend(brave_candidates)
 
         # B. DuckDuckGo targeted direct search (Decodes uddg + excludes directories)
         if len(candidates) < limit * 2:
-            ddg_candidates = await self._query_duckduckgo(niche_clean, location_clean, (limit * 2) - len(candidates))
+            ddg_candidates = await self._query_duckduckgo(niche_clean, location_clean, (limit * 2) - len(candidates), page=page)
             candidates.extend(ddg_candidates)
 
         # B2. DuckDuckGo Lite fallback (lower bot protection)
         if len(candidates) < limit * 2:
-            lite_candidates = await self._query_duckduckgo_lite(niche_clean, location_clean, (limit * 2) - len(candidates))
+            lite_candidates = await self._query_duckduckgo_lite(niche_clean, location_clean, (limit * 2) - len(candidates), page=page)
             candidates.extend(lite_candidates)
 
         # C. OpenStreetMap Nominatim + Overpass bounding box
@@ -247,15 +248,15 @@ class LeadFinderService:
             "leads": enriched_leads,
         }
 
-    async def _query_serper(self, niche: str, location: str, target_count: int, api_key: str) -> list[dict[str, Any]]:
-        """Optional: Query Serper.dev Google Maps Places API for instant authoritative local businesses."""
+    async def _query_serper(self, niche: str, location: str, target_count: int, api_key: str, page: int = 1) -> list[dict[str, Any]]:
+        """Optional: Query Serper.dev Google Maps Places API with page parameter for continuous lead discovery."""
         results = []
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(
                     "https://google.serper.dev/places",
                     headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-                    json={"q": f"{niche} in {location}", "num": min(target_count, 50)},
+                    json={"q": f"{niche} in {location}", "num": min(target_count, 50), "page": page},
                 )
                 if resp.status_code == 200:
                     data = resp.json()
@@ -277,17 +278,18 @@ class LeadFinderService:
             logger.warning(f"Serper API query error: {e}")
         return results
 
-    async def _query_brave(self, niche: str, location: str, target_count: int, api_key: str) -> list[dict[str, Any]]:
-        """Optional: Query Brave Search API (2,000 free queries/month, $0.00, no CC required)."""
+    async def _query_brave(self, niche: str, location: str, target_count: int, api_key: str, page: int = 1) -> list[dict[str, Any]]:
+        """Optional: Query Brave Search API with offset pagination."""
         results = []
         city = location.split(",")[0].strip()
         search_query = f'{niche} in {city} contact -site:yelp.com -site:yellowpages.com'
+        offset = max(0, (page - 1) * 20)
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.get(
                     "https://api.search.brave.com/res/v1/web/search",
                     headers={"X-Subscription-Token": api_key, "Accept": "application/json"},
-                    params={"q": search_query, "count": min(target_count, 20)},
+                    params={"q": search_query, "count": min(target_count, 20), "offset": offset},
                 )
                 if resp.status_code == 200:
                     data = resp.json()
@@ -309,15 +311,16 @@ class LeadFinderService:
             logger.warning(f"Brave Search API error: {e}")
         return results
 
-    async def _query_duckduckgo(self, niche: str, location: str, target_count: int) -> list[dict[str, Any]]:
+    async def _query_duckduckgo(self, niche: str, location: str, target_count: int, page: int = 1) -> list[dict[str, Any]]:
         """
-        Query DuckDuckGo HTML engine using negative directory filters and decoding uddg redirects.
+        Query DuckDuckGo HTML engine using negative directory filters and offset pagination.
         100% Free, requires $0.00 and no API key.
         """
         results = []
         city = location.split(",")[0].strip()
         search_query = f'{niche} {city} contact -site:yelp.com -site:yellowpages.com -site:angi.com -site:bbb.org -site:facebook.com'
-        url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(search_query)}"
+        offset = max(0, (page - 1) * 30)
+        url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(search_query)}&s={offset}&dc={offset}"
 
         try:
             async with httpx.AsyncClient(timeout=20.0) as client:
@@ -326,7 +329,6 @@ class LeadFinderService:
                     html = resp.text
 
                     # Extract result links and titles
-                    # DuckDuckGo HTML format: <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=...">(title)</a>
                     matches = re.findall(
                         r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
                         html,
@@ -352,7 +354,6 @@ class LeadFinderService:
 
                         # 3. Clean up business name from search result title
                         clean_title = re.sub(r'<[^>]+>', '', raw_title).strip()
-                        # Clean common suffixes like "Home | Vaughan Plumbing" -> "Vaughan Plumbing"
                         parts = re.split(r'[\–\|–\:\-]', clean_title)
                         biz_title = parts[0].strip()
                         if (len(biz_title) < 3 or biz_title.lower() in {"home", "welcome", "about us", "contact us"}) and len(parts) > 1:
@@ -379,16 +380,17 @@ class LeadFinderService:
 
         return results
 
-    async def _query_duckduckgo_lite(self, niche: str, location: str, target_count: int) -> list[dict[str, Any]]:
-        """Fallback to DuckDuckGo Lite (lower bot filtering, pure HTML). 100% Free."""
+    async def _query_duckduckgo_lite(self, niche: str, location: str, target_count: int, page: int = 1) -> list[dict[str, Any]]:
+        """Fallback to DuckDuckGo Lite with offset pagination. 100% Free."""
         results = []
         city = location.split(",")[0].strip()
         search_query = f'{niche} in {city} contact -site:yelp.com -site:yellowpages.com'
+        offset = max(0, (page - 1) * 30)
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(
                     "https://lite.duckduckgo.com/lite/",
-                    data={"q": search_query},
+                    data={"q": search_query, "s": str(offset), "dc": str(offset)},
                     headers=self.headers,
                 )
                 if resp.status_code == 200:

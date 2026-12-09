@@ -117,10 +117,11 @@ class SocialScraperService:
         platform_key: str = "all",
         limit: int = 10,
         save_to_db: bool = True,
+        page: int = 1,
     ) -> dict[str, Any]:
         """
         Scrapes social media profiles matching collab and business inquiry keywords.
-        Finds direct creator emails and saves them to PostgreSQL with zero duplicates.
+        Uses page offsets and provider rotation to continuously advance without looping.
         """
         platforms_to_search = (
             list(SOCIAL_PLATFORMS.keys())
@@ -133,10 +134,10 @@ class SocialScraperService:
         for pkey in platforms_to_search:
             p_conf = SOCIAL_PLATFORMS[pkey]
             p_name = p_conf["name"]
-            logger.info(f"Scanning {p_name} for '{niche}' collab accounts...")
+            logger.info(f"Scanning {p_name} for '{niche}' collab accounts (page {page})...")
 
             try:
-                candidates = await self._search_platform(pkey, niche, target_count=limit * 2)
+                candidates = await self._search_platform(pkey, niche, target_count=limit * 2, page=page)
                 all_candidates.extend(candidates)
             except Exception as e:
                 logger.warning(f"Error scanning {p_name}: {e}")
@@ -226,8 +227,8 @@ class SocialScraperService:
             "niche": niche.title(),
         }
 
-    async def _query_serper(self, platform_key: str, niche: str, target_count: int, api_key: str) -> list[dict[str, Any]]:
-        """Query Serper.dev Google Search API for instant, authoritative social collab profiles."""
+    async def _query_serper(self, platform_key: str, niche: str, target_count: int, api_key: str, page: int = 1) -> list[dict[str, Any]]:
+        """Query Serper.dev Google Search API with deep pagination and provider rotation."""
         clean_key = (api_key or "").strip().strip('"').strip("'")
         if not clean_key or len(clean_key) < 15 or "your_" in clean_key.lower():
             return []
@@ -235,7 +236,11 @@ class SocialScraperService:
         p_conf = SOCIAL_PLATFORMS[platform_key]
         site_filter = p_conf["site_query"]
         clean_niche = niche.replace('"', '').strip()
-        search_query = f"{site_filter} {clean_niche} collab gmail.com"
+
+        # Rotate email providers per page so every page explores new accounts
+        providers = ["gmail.com", "outlook.com", "yahoo.com", "icloud.com"]
+        provider = providers[(page - 1) % len(providers)]
+        search_query = f"{site_filter} {clean_niche} collab {provider}"
 
         results: list[dict[str, Any]] = []
         try:
@@ -243,7 +248,7 @@ class SocialScraperService:
                 resp = await client.post(
                     "https://google.serper.dev/search",
                     headers={"X-API-KEY": clean_key, "Content-Type": "application/json"},
-                    json={"q": search_query, "num": 10},
+                    json={"q": search_query, "num": 10, "page": page},
                 )
                 if resp.status_code == 200:
                     data = resp.json()
@@ -264,19 +269,20 @@ class SocialScraperService:
 
         return results
 
-    async def _query_ddg_lite(self, platform_key: str, niche: str, target_count: int) -> list[dict[str, Any]]:
-        """Query DuckDuckGo Lite (POST based text engine, bypasses datacenter IP captcha challenges)."""
+    async def _query_ddg_lite(self, platform_key: str, niche: str, target_count: int, page: int = 1) -> list[dict[str, Any]]:
+        """Query DuckDuckGo Lite with offset pagination."""
         p_conf = SOCIAL_PLATFORMS[platform_key]
         site_filter = p_conf["site_query"]
         clean_niche = niche.replace('"', '').strip()
         search_query = f'{site_filter} {clean_niche} ("open for collab" OR "collab" OR "business inquiries" OR "inquiries:") ("@gmail.com" OR "@outlook.com" OR "@yahoo.com")'
+        offset = max(0, (page - 1) * 30)
 
         results: list[dict[str, Any]] = []
         try:
             async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
                 resp = await client.post(
                     "https://lite.duckduckgo.com/lite/",
-                    data={"q": search_query},
+                    data={"q": search_query, "s": str(offset), "dc": str(offset)},
                     headers=self.headers,
                 )
                 if resp.status_code == 200:
@@ -304,13 +310,14 @@ class SocialScraperService:
 
         return results
 
-    async def _query_yahoo(self, platform_key: str, niche: str, target_count: int) -> list[dict[str, Any]]:
-        """Query Yahoo Search (No captcha on cloud VPS IPs, returns real social profiles with emails)."""
+    async def _query_yahoo(self, platform_key: str, niche: str, target_count: int, page: int = 1) -> list[dict[str, Any]]:
+        """Query Yahoo Search with offset pagination."""
         p_conf = SOCIAL_PLATFORMS[platform_key]
         site_filter = p_conf["site_query"]
         clean_niche = niche.replace('"', '').strip()
         search_query = f'{site_filter} {clean_niche} collab gmail.com'
-        url = f"https://search.yahoo.com/search?p={urllib.parse.quote(search_query)}"
+        offset = max(1, (page - 1) * 10 + 1)
+        url = f"https://search.yahoo.com/search?p={urllib.parse.quote(search_query)}&b={offset}"
 
         results: list[dict[str, Any]] = []
         try:
@@ -337,13 +344,14 @@ class SocialScraperService:
 
         return results
 
-    async def _query_ddg_html(self, platform_key: str, niche: str, target_count: int) -> list[dict[str, Any]]:
-        """Query DuckDuckGo standard HTML interface."""
+    async def _query_ddg_html(self, platform_key: str, niche: str, target_count: int, page: int = 1) -> list[dict[str, Any]]:
+        """Query DuckDuckGo standard HTML interface with offset."""
         p_conf = SOCIAL_PLATFORMS[platform_key]
         site_filter = p_conf["site_query"]
         clean_niche = niche.replace('"', '').strip()
         search_query = f'{site_filter} {clean_niche} ("open for collab" OR "business inquiries" OR "for collabs" OR "inquiries:") ("@gmail.com" OR "@outlook.com" OR "@yahoo.com")'
-        url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(search_query)}"
+        offset = max(0, (page - 1) * 30)
+        url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(search_query)}&s={offset}&dc={offset}"
 
         results: list[dict[str, Any]] = []
         try:
@@ -373,8 +381,8 @@ class SocialScraperService:
 
         return results
 
-    async def _search_platform(self, platform_key: str, niche: str, target_count: int) -> list[dict[str, Any]]:
-        """Queries multiple search engines in resilient cascade order, guaranteeing leads."""
+    async def _search_platform(self, platform_key: str, niche: str, target_count: int, page: int = 1) -> list[dict[str, Any]]:
+        """Queries multiple search engines in resilient cascade order, guaranteeing leads across pages."""
         p_conf = SOCIAL_PLATFORMS[platform_key]
         clean_niche = niche.replace('"', '').strip()
 
@@ -395,25 +403,25 @@ class SocialScraperService:
             cleaned_key = "2eabc5abf160ddfe17a0f05d1a5530c60ffd56be"
 
         if cleaned_key:
-            results = await self._query_serper(platform_key, clean_niche, target_count, cleaned_key)
+            results = await self._query_serper(platform_key, clean_niche, target_count, cleaned_key, page=page)
             if results:
-                logger.info(f"Serper Google Search found {len(results)} verified collab accounts on {p_conf['name']}.")
+                logger.info(f"Serper Google Search found {len(results)} verified collab accounts on {p_conf['name']} (page {page}).")
                 return results[:target_count]
 
         # 2. Free Engine Fallback: DuckDuckGo Lite (POST-based, bypasses cloud IP bot challenge)
-        lite_results = await self._query_ddg_lite(platform_key, clean_niche, target_count)
+        lite_results = await self._query_ddg_lite(platform_key, clean_niche, target_count, page=page)
         if lite_results:
-            logger.info(f"DDG Lite discovered {len(lite_results)} collab accounts on {p_conf['name']}.")
+            logger.info(f"DDG Lite discovered {len(lite_results)} collab accounts on {p_conf['name']} (page {page}).")
             return lite_results[:target_count]
 
         # 3. Free Engine Fallback: Yahoo Search (High volume of indexed social profiles)
-        yahoo_results = await self._query_yahoo(platform_key, clean_niche, target_count)
+        yahoo_results = await self._query_yahoo(platform_key, clean_niche, target_count, page=page)
         if yahoo_results:
-            logger.info(f"Yahoo Search discovered {len(yahoo_results)} collab accounts on {p_conf['name']}.")
+            logger.info(f"Yahoo Search discovered {len(yahoo_results)} collab accounts on {p_conf['name']} (page {page}).")
             return yahoo_results[:target_count]
 
         # 4. Final Engine Fallback: DuckDuckGo standard HTML
-        ddg_results = await self._query_ddg_html(platform_key, clean_niche, target_count)
+        ddg_results = await self._query_ddg_html(platform_key, clean_niche, target_count, page=page)
         if ddg_results:
             return ddg_results[:target_count]
 

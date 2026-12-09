@@ -31,34 +31,56 @@ from ..ai_provider import GroqAiProvider
 logger = logging.getLogger("shaliach.worker.autopilot")
 
 TARGET_NICHES = [
-    "digital marketing agency",
-    "web development agency",
-    "creative design studio",
-    "freight logistics brokerage",
-    "commercial real estate",
-    "b2b wholesale supplier",
+    "restaurant",
+    "med spa",
+    "cosmetic dentist",
+    "roofing contractor",
+    "hvac contractor",
+    "plumbing contractor",
     "custom home builder",
+    "commercial real estate",
+    "corporate law firm",
+    "orthodontist",
+    "solar installation",
+    "landscaping company",
+    "auto repair",
     "specialty medical clinic",
     "architectural firm",
-    "corporate law firm",
+    "accounting firm",
+    "freight logistics brokerage",
 ]
 
 
 TARGET_CITIES = [
-    "Boston, MA",
-    "Dallas, TX",
     "Austin, TX",
-    "Atlanta, GA",
+    "Dallas, TX",
+    "Houston, TX",
     "Miami, FL",
-    "Chicago, IL",
+    "Tampa, FL",
+    "Orlando, FL",
+    "Atlanta, GA",
+    "Nashville, TN",
+    "Charlotte, NC",
+    "Raleigh, NC",
     "Denver, CO",
     "Phoenix, AZ",
-    "Houston, TX",
+    "Scottsdale, AZ",
+    "San Diego, CA",
+    "Boston, MA",
+    "Chicago, IL",
+    "Seattle, WA",
+    "Las Vegas, NV",
+    "Salt Lake City, UT",
+    "San Antonio, TX",
+    "Columbus, OH",
+    "Indianapolis, IN",
+    "Kansas City, MO",
+    "Portland, OR",
 ]
 
 
 async def auto_discover_leads(ctx: dict) -> dict:
-    """Scheduled task: Discovers fresh verified leads on rotation and alerts Telegram."""
+    """Scheduled task: Discovers fresh verified high-ticket business leads with deep page tracking."""
     redis = get_redis()
     is_paused = await redis.get("autopilot:discovery:paused")
     if is_paused:
@@ -71,7 +93,16 @@ async def auto_discover_leads(ctx: dict) -> dict:
     city = TARGET_CITIES[(idx // len(TARGET_NICHES)) % len(TARGET_CITIES)]
     await redis.set("autopilot:rotation_idx", str(idx + 1))
 
-    logger.info(f"Autopilot discovering leads for niche='{niche}', city='{city}'")
+    # Deep pagination cursor per (niche, city) so repeated visits dig deeper (pages 1..8) instead of looping Page 1
+    safe_niche = niche.replace(" ", "_").lower()
+    safe_city = city.split(",")[0].strip().replace(" ", "_").lower()
+    page_key = f"autopilot:b2b_page:{safe_niche}:{safe_city}"
+    current_page = int(await redis.get(page_key) or 1)
+    if current_page > 8:
+        current_page = 1
+    await redis.set(page_key, str(current_page + 1))
+
+    logger.info(f"Autopilot discovering leads for niche='{niche}', city='{city}', page={current_page}")
 
     async with async_session_factory() as db:
         finder = LeadFinderService(db=db)
@@ -80,6 +111,7 @@ async def auto_discover_leads(ctx: dict) -> dict:
             location=city,
             limit=12,
             save_to_db=True,
+            page=current_page,
         )
 
         leads = result.get("leads", [])
@@ -101,7 +133,7 @@ async def auto_discover_leads(ctx: dict) -> dict:
                 sample_leads=sample_leads,
             )
 
-    return {"status": "completed", "niche": niche, "city": city, "found": len(leads)}
+    return {"status": "completed", "niche": niche, "city": city, "page": current_page, "found": len(leads)}
 
 
 async def auto_drip_outreach(ctx: dict) -> dict:
@@ -155,7 +187,6 @@ async def auto_drip_outreach(ctx: dict) -> dict:
             biz_name = followup_lead.business_name or "there"
             first_name = followup_lead.first_name or ""
             niche = followup_lead.category or "business"
-            is_agency = any(term in (niche or "").lower() for term in ["agency", "design", "creative", "studio", "software", "dev", "marketing"])
 
             # Find previous email subject to keep the natural thread
             prev_msg_stmt = (
@@ -169,22 +200,18 @@ async def auto_drip_outreach(ctx: dict) -> dict:
             follow_subject = orig_subject if orig_subject.lower().startswith("re:") else f"Re: {orig_subject}"
 
             ai = GroqAiProvider()
-            if is_agency:
-                bump_prompt = (
-                    f"Write a friendly 2-sentence follow-up bump to {first_name or biz_name} (a digital agency). "
-                    f"Sender is Joshua Caleb (Fixhubtech). "
-                    f"Keep it under 35 words. Reference our previous note about overflow contract engineering (Python, Next.js, APIs). "
-                    f"Ask if they have any overflow dev tickets this month or if they're all covered."
-                )
-                default_bump = f"Hi {first_name or 'there'},\n\nJust floating this back to the top of your inbox in case your dev team was jammed earlier this week.\n\nNo stress at all if you're completely covered on engineering capacity right now!\n\nBest,\nJoshua Caleb\nFixhubtech"
-            else:
-                bump_prompt = (
-                    f"Write a friendly 2-sentence follow-up bump to {first_name or biz_name} ({niche}). "
-                    f"Sender is Joshua Caleb (Fixhubtech). "
-                    f"Keep it under 35 words. Reference our previous note about client portals and workflow automations. "
-                    f"Ask if they're exploring any portal or automation upgrades this quarter, or if everything is set."
-                )
-                default_bump = f"Hi {first_name or 'there'},\n\nQuick follow-up in case my previous note got buried under your inbox.\n\nAre you guys exploring any client portal or workflow automation upgrades this quarter, or are you all squared away?\n\nBest regards,\nJoshua Caleb\nFixhubtech"
+            bump_prompt = (
+                f"Write a friendly 2-sentence follow-up bump to {first_name or biz_name} ({niche}). "
+                f"Sender is Joshua Caleb (Fixhubtech). "
+                f"Keep it under 35 words. Reference our previous note about upgrading their website and online booking/quote capture so more local customers convert directly. "
+                f"Ask if they'd like a quick free preview mockup or if they're already covered this quarter."
+            )
+            default_bump = (
+                f"Hi {first_name or 'there'},\n\n"
+                f"Just floating this back up in case my earlier note got buried.\n\n"
+                f"Would you be open to seeing a quick website + instant booking preview for {biz_name}, or are you all set right now?\n\n"
+                f"Best regards,\nJoshua Caleb\nFixhubtech"
+            )
 
             try:
                 gen_res = await ai.generate_outreach(
@@ -253,48 +280,42 @@ async def auto_drip_outreach(ctx: dict) -> dict:
         niche = lead.category or "business"
 
         is_social = bool(lead.source and lead.source.startswith("social_collab_"))
-        is_agency = any(term in (niche or "").lower() for term in ["agency", "design", "creative", "studio", "software", "dev", "marketing"]) and not is_social
 
         if is_social:
             platform_name = (lead.source or "").replace("social_collab_", "").title()
             prompt = (
-                f"Write a short, friendly, direct 1-to-1 collaboration inquiry email to {biz_name} (a creator/studio on {platform_name}). "
+                f"Write a short, friendly, direct 1-to-1 collaboration inquiry email to {biz_name} (a brand/creator on {platform_name}). "
                 f"Sender is Joshua Caleb (FixHubTech / Shaliach AI). "
-                f"Tone: Casual, respectful, founder-to-creator peer tone. Under 65 words. Zero corporate jargon. "
+                f"Tone: Casual, respectful, founder-to-founder tone. Under 65 words. Zero corporate jargon. "
                 f"Mention you saw in their bio that they are open for collaborations and brand partnerships. "
-                f"We built an autonomous client acquisition tool (Shaliach) that helps rising studios and creators pitch verified brands directly instead of waiting on incoming DMs. "
+                f"We help brands & studios scale partnerships and customer acquisition directly through automated outreach and high-converting web funnels. "
                 f"Ask if they're open to seeing a quick 60-second walkthrough or discussing a partnership."
             )
             fallback_subject = f"Quick question re: collaboration with {biz_name}"
             fallback_body = (
                 f"Hi {first_name or 'there'},\n\n"
                 f"I came across your {platform_name} page ({biz_name}) and saw in your bio that you're open for collaborations.\n\n"
-                f"We built an automated outreach system that helps upcoming creators and studios pitch verified brand sponsors and clients directly on autopilot, so you don't have to wait on incoming DMs.\n\n"
+                f"We built an automated acquisition system that helps brands and studios land verified partnerships and clients directly on autopilot.\n\n"
                 f"Would you be open to taking a look at a quick 60-second walkthrough or discussing partnering up?\n\n"
                 f"Best regards,\nJoshua Caleb\nFixhubtech"
             )
-        elif is_agency:
-            prompt = (
-                f"Write a brief, direct 1-to-1 cold email to {first_name or biz_name} (a digital/creative agency). "
-                f"Sender is Joshua Caleb (Fixhubtech). You are an experienced full-stack engineer (Python, Next.js, APIs, cloud systems). "
-                f"Agency teams frequently face tight client launch deadlines and dev backlog crunches. "
-                f"Offer white-label contract support to take overflow backend, API, or frontend tasks off their dev team. "
-                f"Keep it under 75 words. Zero corporate buzzwords. Natural, founder-to-founder peer tone. "
-                f"Ask if they have any overflow dev tickets on their radar this month."
-            )
-            fallback_subject = f"Quick question for {biz_name} dev team"
-            fallback_body = f"Hi {first_name or 'there'},\n\nI was looking at {biz_name}'s work and wanted to reach out. I'm a fullstack engineer (Python / Next.js / APIs). I know agency teams frequently hit bandwidth limits when client deadlines stack up, so I wanted to see if your team has any overflow dev tasks you'd like off your backlog this month?\n\nBest,\nJoshua Caleb\nFixhubtech"
         else:
             prompt = (
-                f"Write a short, conversational 1-to-1 cold outreach email to {first_name or biz_name} ({niche}). "
+                f"Write a short, high-converting 1-to-1 cold email to {first_name or biz_name} ({niche}). "
                 f"Sender is Joshua Caleb (Fixhubtech). "
-                f"You build high-performance web systems, custom client intake portals, and workflow/API automations "
-                f"that eliminate repetitive manual work and capture high-value clients. "
-                f"Keep it under 80 words. Sound like a real tech founder writing a personal note. "
-                f"No generic marketing buzzwords. Ask for a brief 5-minute chat to see if they're looking to automate any workflows this quarter."
+                f"You build fast, modern websites, instant quote/booking portals, and automated follow-up systems "
+                f"that turn local Google visitors into direct paying customers (without losing leads to slow pages or third-party fees). "
+                f"Keep it under 80 words. Sound like a helpful founder writing personally to a business owner — NO tech jargon like 'APIs' or 'Python'. "
+                f"Ask if they'd like a quick 2-minute custom preview or brief chat this week."
             )
-            fallback_subject = f"Quick question regarding {biz_name}"
-            fallback_body = f"Hi {first_name or 'there'},\n\nI was reviewing {biz_name} and wanted to see if your team is exploring any custom workflow automations or client intake portals this quarter? We build custom web and API systems that eliminate repetitive manual data entry.\n\nBest regards,\nJoshua Caleb\nFixhubtech"
+            fallback_subject = f"Quick idea for {biz_name}"
+            fallback_body = (
+                f"Hi {first_name or 'there'},\n\n"
+                f"I was checking out {biz_name} online and wanted to reach out directly.\n\n"
+                f"We build fast, mobile-ready websites and instant booking/quote portals for {niche.lower()} businesses so local customers book with you directly instead of bouncing to competitors.\n\n"
+                f"Would you be open to a quick 2-minute preview of what this could look like for {biz_name}?\n\n"
+                f"Best regards,\nJoshua Caleb\nFixhubtech"
+            )
 
         try:
             gen_res = await ai.generate_outreach(
