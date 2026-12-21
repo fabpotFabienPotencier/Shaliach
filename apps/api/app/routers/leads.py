@@ -91,4 +91,17 @@ async def discover_leads(
         limit=dto.limit,
         save_to_db=dto.saveToDb,
         lead_list_id=dto.leadListId,
+        page=dto.page,
+        keyword=dto.keyword,
+        business_name=dto.businessName,
     )
+
+
+@router.post("/{lead_id}/research")
+async def research_lead(
+    lead_id: str,
+    service: LeadsService = Depends(get_leads_service),
+    current_user: User = Depends(get_current_user),
+):
+    """Run live website research and compute explainable 0-100 score for an existing lead."""
+    return await service.research_lead(lead_id, current_user.id)

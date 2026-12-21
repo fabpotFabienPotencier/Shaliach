@@ -1,7 +1,9 @@
 """Leads management service."""
 
 import csv
+from datetime import datetime, timezone
 import io
+import json
 import logging
 from typing import Any
 from sqlalchemy import select, func, or_, delete, update, desc
@@ -10,11 +12,13 @@ from sqlalchemy.orm import selectinload
 
 from ..models.lead import Lead
 from ..models.campaign import CampaignRecipient
+from ..models.setting import Setting
 from ..models.suppression import SuppressionEntry
 from ..schemas.leads import LeadFilterParams, UpdateLeadSchema, BulkLeadActionSchema
 from ..enums import ValidationStatus, CrmStatus
 from ..errors import NotFoundError
 from .audit_service import AuditService
+from .lead_research import DEFAULT_TARGET_CATEGORIES, LeadResearchService
 
 logger = logging.getLogger("shaliach.leads")
 
@@ -43,7 +47,10 @@ class LeadsService:
                     Lead.business_name.ilike(s),
                     Lead.email.ilike(s),
                     Lead.first_name.ilike(s),
+                    Lead.phone.ilike(s),
+                    Lead.whatsapp_number.ilike(s),
                     Lead.city.ilike(s),
+                    Lead.country.ilike(s),
                     Lead.website.ilike(s),
                 )
             )
@@ -56,6 +63,10 @@ class LeadsService:
             conditions.append(Lead.city.ilike(params.city))
         if params.category:
             conditions.append(Lead.category.ilike(params.category))
+        if params.priority:
+            conditions.append(Lead.priority == params.priority.value)
+        if params.minScore is not None:
+            conditions.append(Lead.lead_score >= params.minScore)
         if params.validationStatus:
             conditions.append(Lead.validation_status == params.validationStatus.value)
         if params.crmStatus:
@@ -117,10 +128,19 @@ class LeadsService:
                 "website": l.website,
                 "email": l.email,
                 "firstName": l.first_name,
+                "phone": l.phone,
+                "whatsappNumber": l.whatsapp_number,
+                "address": l.address,
                 "category": l.category,
                 "country": l.country,
                 "state": l.state,
                 "city": l.city,
+                "leadScore": l.lead_score,
+                "priority": l.priority,
+                "websiteStatus": l.website_status,
+                "researchSummary": l.research_summary,
+                "scoreBreakdown": l.score_breakdown,
+                "researchedAt": l.researched_at.isoformat() if l.researched_at else None,
                 "validationStatus": l.validation_status,
                 "validationConfidence": float(l.validation_confidence) if l.validation_confidence is not None else None,
                 "crmStatus": l.crm_status,
@@ -172,10 +192,19 @@ class LeadsService:
             "website": l.website,
             "email": l.email,
             "firstName": l.first_name,
+            "phone": l.phone,
+            "whatsappNumber": l.whatsapp_number,
+            "address": l.address,
             "category": l.category,
             "country": l.country,
             "state": l.state,
             "city": l.city,
+            "leadScore": l.lead_score,
+            "priority": l.priority,
+            "websiteStatus": l.website_status,
+            "researchSummary": l.research_summary,
+            "scoreBreakdown": l.score_breakdown,
+            "researchedAt": l.researched_at.isoformat() if l.researched_at else None,
             "validationStatus": l.validation_status,
             "validationConfidence": float(l.validation_confidence) if l.validation_confidence is not None else None,
             "crmStatus": l.crm_status,
@@ -216,6 +245,7 @@ class LeadsService:
         mapping = {
             "businessName": "business_name",
             "firstName": "first_name",
+            "whatsappNumber": "whatsapp_number",
             "crmStatus": "crm_status",
             "expectedRevenue": "expected_revenue",
             "confirmedRevenue": "confirmed_revenue",
@@ -237,6 +267,83 @@ class LeadsService:
 
         return await self.get_lead_by_id(lead_id)
 
+    async def research_lead(self, lead_id: str, user_id: str | None = None) -> dict:
+        """Research a lead's live website and recompute its explainable 0-100 score."""
+        stmt = select(Lead).where(Lead.id == lead_id)
+        l = (await self.db.execute(stmt)).scalar_one_or_none()
+        if not l:
+            raise NotFoundError("Lead", lead_id)
+
+        is_suppressed = l.validation_status == ValidationStatus.SUPPRESSED.value
+        if not is_suppressed and l.normalized_email:
+            supp = (
+                await self.db.execute(
+                    select(SuppressionEntry.id).where(SuppressionEntry.normalized_email == l.normalized_email).limit(1)
+                )
+            ).scalar_one_or_none()
+            is_suppressed = bool(supp)
+
+        active_categories = DEFAULT_TARGET_CATEGORIES
+        try:
+            cat_setting = (
+                await self.db.execute(select(Setting).where(Setting.key == "discovery_target_categories"))
+            ).scalar_one_or_none()
+            if cat_setting and cat_setting.value:
+                parsed = json.loads(cat_setting.value)
+                if isinstance(parsed, list) and parsed:
+                    active_categories = [str(x) for x in parsed]
+        except Exception:
+            pass
+
+        researcher = LeadResearchService()
+        assessed = await researcher.research_and_score_lead(
+            lead_data={
+                "business_name": l.business_name,
+                "website": l.website,
+                "email": l.email,
+                "phone": l.phone,
+                "whatsapp_number": l.whatsapp_number,
+                "category": l.category,
+                "address": l.address,
+                "city": l.city,
+            },
+            is_suppressed=is_suppressed,
+            target_categories=active_categories,
+        )
+
+        research = assessed["research"]
+        score = assessed["score"]
+
+        if not l.whatsapp_number and research.get("extractedWhatsApp"):
+            l.whatsapp_number = research["extractedWhatsApp"]
+
+        l.lead_score = score["totalScore"]
+        l.priority = score["priority"]
+        l.website_status = score["websiteStatus"]
+        l.research_summary = research
+        l.score_breakdown = score["breakdown"]
+        l.researched_at = datetime.now(timezone.utc)
+        if not l.notes and score.get("primaryOpportunity"):
+            l.notes = score["primaryOpportunity"]
+        if l.crm_status == CrmStatus.IMPORTED.value:
+            l.crm_status = (
+                CrmStatus.QUALIFIED.value
+                if score["priority"] in ("HIGH", "MEDIUM")
+                else CrmStatus.RESEARCHED.value
+            )
+
+        await self.db.commit()
+
+        await self.audit.log(
+            action="RESEARCH_LEAD",
+            entity_type="Lead",
+            entity_id=lead_id,
+            user_id=user_id,
+            metadata={"score": l.lead_score, "priority": l.priority, "websiteStatus": l.website_status},
+        )
+
+        return await self.get_lead_by_id(lead_id)
+
     async def bulk_action(self, dto: BulkLeadActionSchema, user_id: str | None = None) -> dict:
         lead_ids = dto.leadIds
         action = dto.action
@@ -247,22 +354,23 @@ class LeadsService:
             leads = result.scalars().all()
 
             for l in leads:
-                # Upsert suppression entry
-                supp_stmt = select(SuppressionEntry).where(SuppressionEntry.normalized_email == l.normalized_email)
-                supp_res = await self.db.execute(supp_stmt)
-                supp = supp_res.scalar_one_or_none()
-                if not supp:
-                    supp = SuppressionEntry(
-                        normalized_email=l.normalized_email,
-                        reason=dto.suppressionReason or "MANUAL_SUPPRESSION",
-                        source="USER_ACTION",
-                    )
-                    self.db.add(supp)
-                else:
-                    supp.reason = dto.suppressionReason or "MANUAL_SUPPRESSION"
+                if l.normalized_email:
+                    supp_stmt = select(SuppressionEntry).where(SuppressionEntry.normalized_email == l.normalized_email)
+                    supp_res = await self.db.execute(supp_stmt)
+                    supp = supp_res.scalar_one_or_none()
+                    if not supp:
+                        supp = SuppressionEntry(
+                            normalized_email=l.normalized_email,
+                            reason=dto.suppressionReason or "MANUAL_SUPPRESSION",
+                            source="USER_ACTION",
+                        )
+                        self.db.add(supp)
+                    else:
+                        supp.reason = dto.suppressionReason or "MANUAL_SUPPRESSION"
 
                 l.validation_status = ValidationStatus.SUPPRESSED.value
                 l.crm_status = CrmStatus.SUPPRESSED.value
+                l.priority = "NOT_ELIGIBLE"
 
             await self.db.commit()
 
@@ -321,8 +429,9 @@ class LeadsService:
 
         output = io.StringIO()
         fieldnames = [
-            "Business Name", "Email", "First Name", "Website", "Category",
-            "City", "State", "Country", "Validation Status", "CRM Status",
+            "Business Name", "Email", "Phone", "WhatsApp", "First Name", "Website",
+            "Website Status", "AI Score", "Priority", "Category",
+            "City", "State", "Country", "Address", "Validation Status", "CRM Status",
             "Notes", "Created At",
         ]
         writer = csv.DictWriter(output, fieldnames=fieldnames)
@@ -332,12 +441,18 @@ class LeadsService:
             writer.writerow({
                 "Business Name": sanitize_csv_field(l.get("businessName")),
                 "Email": sanitize_csv_field(l.get("email")),
+                "Phone": sanitize_csv_field(l.get("phone")),
+                "WhatsApp": sanitize_csv_field(l.get("whatsappNumber")),
                 "First Name": sanitize_csv_field(l.get("firstName")),
                 "Website": sanitize_csv_field(l.get("website")),
+                "Website Status": sanitize_csv_field(l.get("websiteStatus")),
+                "AI Score": sanitize_csv_field(l.get("leadScore")),
+                "Priority": sanitize_csv_field(l.get("priority")),
                 "Category": sanitize_csv_field(l.get("category")),
                 "City": sanitize_csv_field(l.get("city")),
                 "State": sanitize_csv_field(l.get("state")),
                 "Country": sanitize_csv_field(l.get("country")),
+                "Address": sanitize_csv_field(l.get("address")),
                 "Validation Status": sanitize_csv_field(l.get("validationStatus")),
                 "CRM Status": sanitize_csv_field(l.get("crmStatus")),
                 "Notes": sanitize_csv_field(l.get("notes")),

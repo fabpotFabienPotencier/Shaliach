@@ -1,0 +1,769 @@
+# SHALIACH — MASTER PRODUCT REQUIREMENTS DOCUMENT (PRD)
+
+**Product:** Shaliach  
+**Owner:** FixHubTech  
+**Product objective:** AI-powered business discovery, lead generation, customer outreach, conversation management and sales automation.  
+**Document type:** Master implementation specification  
+**Priority:** Production-ready, incremental upgrade  
+**Development budget:** Maximum $5 for initial development and testing. Avoid paid dependencies wherever possible.
+
+---
+
+# 1. PRODUCT VISION
+
+Transform the existing Shaliach platform into an intelligent, largely autonomous client-acquisition and sales platform for FixHubTech.
+
+Shaliach should discover businesses, research their digital presence, identify opportunities, initiate personalised conversations, handle customer enquiries, qualify prospects, manage follow-ups and help convert interested businesses into paying clients.
+
+The owner should not have to manually prospect or personally respond to every conversation.
+
+The owner must retain control over pricing, commitments, sensitive negotiations and important sales decisions.
+
+**Primary target:** 30–50 researched, qualified business prospects per day.
+
+# 2. NON-NEGOTIABLE DEVELOPMENT INSTRUCTIONS
+
+1. Shaliach already exists and is operational.
+2. Inspect the existing repository before changing anything.
+3. Preserve existing functionality, infrastructure, database records and integrations.
+4. Do not rebuild the application from scratch.
+5. Reuse existing Next.js, FastAPI, PostgreSQL, Docker, AI and background-worker infrastructure wherever possible.
+6. Do not replace working services without a technical reason.
+7. Avoid unnecessary dependencies and paid APIs.
+8. Do not expose API credentials in frontend code.
+9. Implement changes incrementally with migrations, tests and rollback capability.
+10. Do not modify unrelated Docker containers, VPS projects or system configurations.
+
+Before implementation, produce an audit of the current architecture and a proposed change plan.
+
+# 3. TARGET MARKETS
+
+## International markets
+
+- United States
+- United Kingdom
+- United Arab Emirates
+- Canada
+- Australia
+
+## Nigeria
+
+Prioritise high-value commercial districts.
+
+**Lagos**
+- Victoria Island
+- Ikoyi
+- Lekki Phase 1
+- Banana Island
+- Ikeja GRA
+- Oniru
+- Eko Atlantic
+
+**Abuja**
+- Maitama
+- Asokoro
+- Wuse 2
+- Guzape
+- Jabi
+
+**Port Harcourt**
+- Old GRA
+- Peter Odili Road
+- Trans Amadi
+
+**Enugu**
+- Enugu GRA
+- Premium commercial districts
+
+Expand into other Nigerian cities and high-value commercial districts.
+
+Locations should be configurable from the dashboard rather than hardcoded.
+
+# 4. TARGET BUSINESS CATEGORIES
+
+Prioritise:
+
+1. Restaurants and premium dining.
+2. Hotels and hospitality.
+3. Real estate and property firms.
+4. Private clinics.
+5. Lounges and entertainment venues.
+6. Event centres.
+7. Luxury retail businesses.
+8. Car dealerships.
+9. Construction companies.
+10. Other businesses with meaningful digital-service budgets.
+
+The system must support adding new categories without code changes.
+
+# 5. BUSINESS DISCOVERY ENGINE
+
+## Sources
+
+Integrate permitted access to:
+
+- Google Maps / Google Places API.
+- WorldHog, subject to confirming its API, access method and permitted usage.
+- Clutch.
+- Public business directories.
+- Public business websites and contact pages.
+
+Do not build unauthorised scraping or bypass anti-bot restrictions.
+
+## Discovery capabilities
+
+- Search by country.
+- Search by city.
+- Search by neighbourhood.
+- Search by business category.
+- Search by keyword.
+- Search by business name.
+- Discover business websites and publicly listed contact details.
+- Identify duplicates.
+- Save discovered businesses into the existing CRM.
+
+## Lead record
+
+Each lead should contain, where available:
+
+- Business name.
+- Category.
+- Country.
+- City.
+- Address.
+- Website.
+- Public business email.
+- Public business phone.
+- WhatsApp contact and consent status.
+- Source.
+- Website status.
+- Research findings.
+- AI opportunity score.
+- Lead status.
+- Last contact date.
+- Conversation history.
+
+Do not invent missing contact details.
+
+# 6. AI BUSINESS RESEARCH AND SCORING
+
+Every discovered prospect should be researched before outreach.
+
+Evaluate:
+
+- Website availability.
+- Website design quality.
+- Mobile responsiveness.
+- Website loading performance.
+- Booking functionality.
+- Online ordering.
+- Payment functionality.
+- Enquiry forms.
+- SEO and online visibility.
+- Digital customer experience.
+- Business category.
+- Location and potential purchasing power.
+
+Identify genuine opportunities FixHubTech can solve.
+
+## Lead scoring
+
+Create an explainable 0–100 lead score.
+
+Suggested weighting:
+
+- Digital improvement opportunity: 30%.
+- Business fit: 25%.
+- Commercial potential: 25%.
+- Contactability and outreach eligibility: 20%.
+
+The score must be based on available evidence.
+
+Do not assume that a wealthy neighbourhood automatically means a business can afford a service.
+
+Show the reason behind every score.
+
+## Prospect prioritisation
+
+Create categories:
+
+- High priority.
+- Medium priority.
+- Low priority.
+- Not eligible for outreach.
+
+Target 30–50 researched prospects daily, subject to source quotas, API limits and available processing capacity.
+
+# 7. AI PERSONALISATION AND OUTREACH
+
+The first message should create curiosity rather than immediately pitch a service.
+
+## Initial opening message
+
+"Hi, just curious — are you the owner of [Business Name]?"
+
+This should be configurable.
+
+Do not automatically send the same message repeatedly to the same business.
+
+## After the recipient confirms
+
+Example:
+
+"Nice! I came across your business and noticed something I think could help you attract more customers online. Would you be open to a quick idea?"
+
+The AI must then introduce a relevant, evidence-based opportunity.
+
+## Outreach channels
+
+1. WhatsApp Business Cloud API.
+2. Email through the existing Resend integration.
+3. Website contact forms where permitted.
+
+Each channel must have its own eligibility rules and delivery tracking.
+
+### WhatsApp compliance
+
+- Respect WhatsApp Business Platform policies.
+- Obtain and record required opt-in before business-initiated marketing messages.
+- Use approved message templates where required.
+- Respect the 24-hour customer service window.
+- Handle STOP and opt-out requests.
+- Maintain suppression lists.
+- Never treat a publicly listed phone number as automatic consent.
+
+The AI must identify itself as an AI assistant when appropriate and never misrepresent its identity.
+
+# 8. WHATSAPP BUSINESS CLOUD API
+
+Integrate directly with Meta's official WhatsApp Cloud API.
+
+Official documentation:
+https://developers.facebook.com/docs/whatsapp/cloud-api/
+
+## Required integration capabilities
+
+- Register the FixHubTech business number.
+- Store Phone Number ID.
+- Store WhatsApp Business Account ID.
+- Configure access tokens securely.
+- Verify webhook subscriptions.
+- Receive incoming messages.
+- Send approved outgoing messages.
+- Receive delivery, read and failure status updates.
+- Handle media messages.
+- Handle message templates.
+- Handle interactive messages.
+- Support message context and replies.
+- Maintain conversation history.
+
+## Webhooks
+
+Implement secure webhook handling for:
+
+- Incoming messages.
+- Message status updates.
+- Delivery failures.
+- Read receipts.
+- Interactive replies.
+- Supported call-related events, if enabled.
+
+Verify webhook signatures where applicable.
+
+Ensure webhook processing is idempotent to avoid duplicate messages.
+
+## Credential security
+
+Store credentials in environment variables or a suitable secrets manager.
+
+Never expose access tokens, App Secrets or webhook secrets to the browser.
+
+Support token rotation and expiration monitoring.
+
+# 9. WHATSAPP-STYLE CHAT INTERFACE
+
+Create a polished desktop-first interface inspired by WhatsApp Web.
+
+An open-source WhatsApp-style inbox can be evaluated for reuse, but verify its licence, maintenance status, security and API dependencies before adoption.
+
+Do not assume a third-party inbox is compatible with direct Meta Cloud API without adaptation.
+
+## Interface layout
+
+### Left sidebar
+
+- Shaliach logo.
+- Inbox.
+- All conversations.
+- Unread conversations.
+- Assigned to AI.
+- Assigned to human.
+- Qualified leads.
+- Follow-ups.
+- Closed deals.
+- Settings.
+
+### Conversation list
+
+Display:
+
+- Contact/business name.
+- Profile image or initials.
+- Last message.
+- Message time.
+- Unread count.
+- AI/human assignment.
+- Lead priority.
+- Conversation status.
+
+### Main conversation area
+
+Display:
+
+- Message bubbles.
+- Timestamps.
+- Incoming and outgoing messages.
+- Delivery and read status.
+- Image and document previews.
+- Audio messages where supported.
+- Message templates.
+- Reply composer.
+- Send button.
+- AI response status.
+- Human takeover control.
+
+### Right information panel
+
+Display:
+
+- Business profile.
+- Business category.
+- Location.
+- Website.
+- Lead score.
+- Research summary.
+- Opportunity detected.
+- Contact details.
+- Conversation notes.
+- Sales status.
+- Follow-up date.
+
+## Interface requirements
+
+- Responsive design.
+- Dark and light themes.
+- Fast message updates.
+- Loading and error states.
+- Search conversations.
+- Filter by lead status.
+- Manual message sending.
+- AI enable/disable per conversation.
+- Human takeover.
+- Conversation assignment.
+
+Use existing authentication and authorisation.
+
+# 10. AI SALES AGENT
+
+This is the central intelligence layer.
+
+The AI should act as a FixHubTech sales assistant.
+
+## Core capabilities
+
+1. Understand incoming customer messages.
+2. Understand conversation context.
+3. Answer questions about FixHubTech.
+4. Explain relevant services.
+5. Identify customer requirements.
+6. Recommend appropriate solutions.
+7. Explain benefits in business terms.
+8. Handle objections.
+9. Discuss approved pricing.
+10. Prepare proposals.
+11. Schedule follow-ups.
+12. Qualify prospects.
+13. Identify serious buyers.
+14. Notify the owner about important opportunities.
+15. Escalate sensitive or unusual negotiations.
+
+## Sales knowledge base
+
+Create an editable knowledge base containing:
+
+- FixHubTech company information.
+- Services.
+- Service descriptions.
+- Pricing and minimum acceptable prices.
+- Delivery timelines.
+- Portfolio and verified examples.
+- FAQs.
+- Payment terms.
+- Revision policies.
+- Guarantees and limitations.
+- Sales scripts.
+- Objection-handling instructions.
+
+The AI must not invent client testimonials, completed projects, pricing, guarantees or capabilities.
+
+## Pricing control
+
+Allow the owner to configure:
+
+- Standard prices.
+- Minimum prices.
+- Negotiation limits.
+- Discount limits.
+- Services that require manual approval.
+
+The AI must never offer a price below the configured minimum.
+
+## Human escalation
+
+Escalate when:
+
+- A prospect requests a human.
+- A prospect is ready to pay.
+- Negotiation exceeds approved limits.
+- A custom proposal requires approval.
+- A legal or contractual question arises.
+- The AI lacks reliable information.
+
+# 11. AI FOLLOW-UP ENGINE
+
+Implement intelligent follow-up scheduling.
+
+Capabilities:
+
+- Schedule follow-ups.
+- Track previous messages.
+- Detect responses.
+- Cancel follow-ups when a prospect replies.
+- Prevent duplicate follow-ups.
+- Stop after opt-out.
+- Pause follow-ups when a human takes over.
+- Record follow-up outcomes.
+
+Allow the owner to configure follow-up timing and maximum attempts.
+
+Do not send repeated or excessive messages.
+
+# 12. WHATSAPP VOICE CALLING
+
+Investigate and implement Meta's official WhatsApp Business Calling capabilities.
+
+Official documentation:
+https://developers.facebook.com/docs/whatsapp/cloud-api/calling/
+
+## Incoming calls
+
+Where the account, number, country and Meta permissions are eligible:
+
+- Detect incoming calls.
+- Display an incoming-call notification.
+- Show caller and business information.
+- Allow the human operator to answer from Shaliach.
+- Record call status.
+- Save call metadata.
+- Connect the supported voice media session.
+- Associate call records with the CRM contact.
+
+## AI voice answering
+
+Build this as a separate, optional phase.
+
+Potential infrastructure:
+
+- Meta WhatsApp Calling API.
+- LiveKit or compatible real-time media infrastructure.
+- Speech-to-text.
+- Text-to-speech.
+- LLM-based conversation management.
+
+AI voice answering must identify itself honestly.
+
+Do not assume ordinary WhatsApp messaging API credentials automatically enable calling.
+
+Validate current Meta eligibility, permissions, regional availability and calling policies before implementation.
+
+If calling is unavailable, keep the interface modular and report the limitation instead of implementing a fake calling feature.
+
+# 13. SALES PIPELINE
+
+Create configurable lead stages:
+
+1. Discovered.
+2. Researched.
+3. Qualified.
+4. Outreach eligible.
+5. Contacted.
+6. Replied.
+7. Interested.
+8. Negotiation.
+9. Proposal sent.
+10. Won.
+11. Lost.
+12. Follow-up.
+13. Suppressed.
+
+Allow drag-and-drop pipeline management if compatible with the existing interface.
+
+Display conversion statistics and lead sources.
+
+# 14. NOTIFICATIONS
+
+Reuse the existing Telegram integration.
+
+Notify the owner when:
+
+- A high-value lead replies.
+- A prospect requests pricing.
+- A prospect requests a proposal.
+- A prospect wants to pay.
+- A deal is ready for human approval.
+- A WhatsApp call arrives, where supported.
+- An integration fails.
+- A daily lead-generation report is ready.
+
+# 15. ANALYTICS DASHBOARD
+
+Display:
+
+- Businesses discovered.
+- Businesses researched.
+- Qualified prospects.
+- Outreach attempts.
+- Delivered messages.
+- Replies.
+- Interested prospects.
+- Proposals sent.
+- Deals won.
+- Revenue recorded.
+- Conversion rate.
+- Performance by country.
+- Performance by city.
+- Performance by business category.
+- Performance by outreach channel.
+
+Distinguish between estimated opportunity value and actual recorded revenue.
+
+# 16. PROPOSED TECHNICAL ARCHITECTURE
+
+Preserve the existing architecture.
+
+| Layer | Preferred technology |
+|---|---|
+| Frontend | Existing Next.js |
+| Backend | Existing FastAPI |
+| Database | Existing PostgreSQL |
+| AI | Existing Groq integration / compatible LLM |
+| WhatsApp | Meta Cloud API |
+| Email | Existing Resend |
+| Background jobs | Existing workers/queue |
+| Notifications | Existing Telegram bot |
+| Voice | Meta Calling API + LiveKit, if eligible |
+| Deployment | Existing Docker/VPS |
+
+Do not introduce Redis, another queue, another database or another hosting service if an equivalent existing service already works.
+
+## Suggested logical modules
+
+- LeadDiscoveryService
+- LeadResearchService
+- LeadScoringService
+- OutreachService
+- WhatsAppService
+- EmailService
+- ConversationService
+- AISalesAgent
+- FollowUpService
+- CallingService
+- NotificationService
+- AnalyticsService
+
+These are logical responsibilities, not instructions to duplicate existing services.
+
+# 17. DATABASE REQUIREMENTS
+
+Inspect existing Prisma/SQLAlchemy models and migrations before adding anything.
+
+Reuse existing tables wherever possible.
+
+Potential entities:
+
+- BusinessLead
+- LeadResearch
+- LeadScore
+- Contact
+- Conversation
+- Message
+- ChannelConnection
+- OutreachCampaign
+- OutreachConsent
+- FollowUp
+- SalesDeal
+- SalesProposal
+- CallRecord
+- AIConfiguration
+- SalesKnowledge
+- SuppressionRecord
+- IntegrationEvent
+
+Use appropriate indexes, foreign keys, unique constraints and audit records.
+
+Do not create duplicate models for data already represented in the current database.
+
+# 18. SECURITY AND RELIABILITY
+
+Implement:
+
+- Secure authentication.
+- Role-based access control.
+- Encrypted credential storage.
+- Webhook verification.
+- API rate limiting.
+- Input validation.
+- Audit logging.
+- Duplicate-event protection.
+- Retry handling.
+- Error monitoring.
+- Database backup awareness.
+- Secure file handling.
+- Data retention controls.
+- Contact suppression and opt-out handling.
+
+Do not expose customer conversations or credentials to unauthorised users.
+
+# 19. IMPLEMENTATION PHASES
+
+## Phase 0 — Existing system audit
+
+- Inspect repository.
+- Inspect database.
+- Inspect Docker services.
+- Inspect current AI integration.
+- Inspect lead discovery.
+- Inspect existing outreach workflows.
+- Identify reusable modules.
+- Produce implementation plan.
+
+No destructive changes.
+
+## Phase 1 — Lead discovery and intelligence
+
+- Add Nigerian premium locations.
+- Add international locations.
+- Add configurable business categories.
+- Integrate permitted discovery sources.
+- Research businesses.
+- Score prospects.
+- Add duplicate detection.
+- Display leads in dashboard.
+
+## Phase 2 — AI sales intelligence
+
+- Create FixHubTech knowledge base.
+- Add personalised message generation.
+- Add conversation understanding.
+- Add objection handling.
+- Add pricing controls.
+- Add lead qualification.
+- Add human escalation.
+
+## Phase 3 — WhatsApp integration
+
+- Configure Meta Cloud API.
+- Register the business number.
+- Add webhook endpoints.
+- Implement incoming messages.
+- Implement outgoing messages.
+- Add delivery statuses.
+- Add template management.
+- Add consent tracking.
+
+## Phase 4 — Chat interface
+
+- Reuse or customise a suitable open-source WhatsApp-style inbox.
+- Build unified inbox.
+- Add message composer.
+- Add conversation history.
+- Add business profile panel.
+- Add AI/human controls.
+- Add responsive design.
+
+## Phase 5 — Automated sales operations
+
+- Connect AI to conversations.
+- Add follow-ups.
+- Add qualification.
+- Add proposal preparation.
+- Add notifications.
+- Add pipeline management.
+- Add sales analytics.
+
+## Phase 6 — Voice calling
+
+- Validate Meta calling eligibility.
+- Implement incoming-call events.
+- Build dashboard call controls.
+- Integrate real-time audio.
+- Evaluate optional AI voice answering.
+- Test before production enablement.
+
+# 20. ACCEPTANCE CRITERIA
+
+The upgrade is not complete until:
+
+1. Existing Shaliach functionality continues working.
+2. Lead discovery supports configured Nigerian and international locations.
+3. The system can research and score businesses.
+4. Duplicate leads are handled correctly.
+5. The AI generates personalised opening messages.
+6. Outreach respects channel eligibility and consent.
+7. Meta webhooks reliably receive incoming WhatsApp messages.
+8. Shaliach can send permitted WhatsApp messages.
+9. Conversations appear in the new chat interface.
+10. AI can understand and respond using verified FixHubTech information.
+11. Human operators can take over conversations.
+12. Pricing boundaries are enforced.
+13. Follow-ups stop when required.
+14. Sales pipeline and notifications work.
+15. Analytics distinguish real results from estimates.
+16. Secrets remain protected.
+17. Voice calling is implemented only if officially eligible and functional.
+18. Existing unrelated services remain untouched.
+
+# 21. DEVELOPMENT RULES FOR THE AI CODING AGENT
+
+Work in small, testable stages.
+
+For every phase:
+
+1. Explain what exists.
+2. Identify what needs changing.
+3. Propose files and database changes.
+4. Implement the smallest safe change.
+5. Run relevant tests.
+6. Report what changed.
+7. Report what remains.
+8. Wait for approval before risky infrastructure or production operations.
+
+Never claim a feature is implemented unless it has been tested.
+
+Never deploy untested changes to production.
+
+Do not purchase services, upgrade subscriptions or spend money without approval.
+
+# FINAL PRODUCT OBJECTIVE
+
+Shaliach should become FixHubTech's intelligent sales operation:
+
+**Discover → Research → Score → Qualify → Outreach → Converse → Follow up → Negotiate → Close → Notify.**
+
+The system should minimise manual prospecting and repetitive sales work while keeping Joshua in control of important commercial decisions.
+
+**Primary target:** 30–50 quality researched prospects per day.
+
+**Primary business outcome:** Generate more qualified conversations and convert them into paying FixHubTech clients.
+
+**Final instruction:** Audit the existing Shaliach project first. Preserve what works. Upgrade what is missing. Do not rebuild the product.

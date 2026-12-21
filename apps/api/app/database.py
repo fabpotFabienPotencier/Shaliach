@@ -72,6 +72,15 @@ async def init_db() -> None:
             ("campaigns", "completed_at", "TIMESTAMPTZ"),
             ("leads", "normalized_email", "VARCHAR"),
             ("leads", "source", "VARCHAR"),
+            ("leads", "phone", "VARCHAR"),
+            ("leads", "whatsapp_number", "VARCHAR"),
+            ("leads", "address", "TEXT"),
+            ("leads", "lead_score", "INTEGER"),
+            ("leads", "priority", "VARCHAR"),
+            ("leads", "website_status", "VARCHAR"),
+            ("leads", "research_summary", "JSONB"),
+            ("leads", "score_breakdown", "JSONB"),
+            ("leads", "researched_at", "TIMESTAMPTZ"),
             ("leads", "last_reply_at", "TIMESTAMPTZ"),
             ("leads", "expected_revenue", "NUMERIC(12, 2) DEFAULT 0"),
             ("leads", "confirmed_revenue", "NUMERIC(12, 2) DEFAULT 0"),
@@ -88,6 +97,24 @@ async def init_db() -> None:
                     await conn_auto.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS {col} {col_type}"))
             except Exception as e:
                 logger.warning(f"Column migration {tbl}.{col} skipped: {e}")
+
+        # Phase 1 non-destructive lead enhancements: allow phone/WhatsApp-only leads and add indexes
+        phase1_ddl = [
+            "ALTER TABLE leads ALTER COLUMN email DROP NOT NULL",
+            "CREATE INDEX IF NOT EXISTS ix_leads_lead_score ON leads (lead_score)",
+            "CREATE INDEX IF NOT EXISTS ix_leads_priority ON leads (priority)",
+            "CREATE INDEX IF NOT EXISTS ix_leads_whatsapp_number ON leads (whatsapp_number)",
+            "CREATE INDEX IF NOT EXISTS ix_leads_phone ON leads (phone)",
+            "CREATE INDEX IF NOT EXISTS ix_leads_normalized_email ON leads (normalized_email)",
+            "CREATE INDEX IF NOT EXISTS ix_leads_website ON leads (website)",
+        ]
+        for stmt_sql in phase1_ddl:
+            try:
+                async with engine.connect() as conn:
+                    conn_auto = await conn.execution_options(isolation_level="AUTOCOMMIT")
+                    await conn_auto.execute(text(stmt_sql))
+            except Exception as e:
+                logger.warning(f"Phase 1 DDL skipped ({stmt_sql[:40]}): {e}")
 
         # Ensure sender profile reply_to is routed to the root domain where Cloudflare MX records exist
         try:
@@ -164,5 +191,35 @@ async def init_db() -> None:
 
                 await session.commit()
                 logger.info("Initial administrator account and default settings seeded successfully.")
+
+        # Idempotently seed configurable Phase 1 targeting & outreach defaults if missing
+        try:
+            import json
+            from .services.lead_research import (
+                DEFAULT_TARGET_MARKETS,
+                DEFAULT_TARGET_CATEGORIES,
+                DEFAULT_OPENING_TEMPLATE,
+                DEFAULT_FOLLOWUP_TEMPLATE,
+            )
+
+            phase1_defaults = {
+                "discovery_target_markets": json.dumps(DEFAULT_TARGET_MARKETS),
+                "discovery_target_categories": json.dumps(DEFAULT_TARGET_CATEGORIES),
+                "discovery_daily_target": "40",
+                "outreach_opening_template": DEFAULT_OPENING_TEMPLATE,
+                "outreach_followup_template": DEFAULT_FOLLOWUP_TEMPLATE,
+            }
+            async with async_session_factory() as session:
+                added_settings = 0
+                for k, v in phase1_defaults.items():
+                    exists = (await session.execute(select(Setting).where(Setting.key == k))).scalar_one_or_none()
+                    if not exists:
+                        session.add(Setting(id=str(uuid.uuid4()), key=k, value=v))
+                        added_settings += 1
+                if added_settings > 0:
+                    await session.commit()
+                    logger.info(f"Seeded {added_settings} Phase 1 targeting defaults.")
+        except Exception as e:
+            logger.warning(f"Phase 1 default settings seed skipped: {e}")
     except Exception as exc:
         logger.error(f"init_db caught top-level exception: {exc}")

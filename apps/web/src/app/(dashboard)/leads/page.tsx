@@ -42,6 +42,9 @@ import {
   Loader2,
   Check,
   Send,
+  Phone,
+  Target,
+  Activity,
 } from 'lucide-react';
 
 export default function LeadsPage() {
@@ -50,21 +53,31 @@ export default function LeadsPage() {
   const [search, setSearch] = useState('');
   const [validationFilter, setValidationFilter] = useState('ALL');
   const [crmFilter, setCrmFilter] = useState('ALL');
+  const [priorityFilter, setPriorityFilter] = useState('ALL');
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const [cursorHistory, setCursorHistory] = useState<string[]>([]);
   const [selectedLead, setSelectedLead] = useState<any | null>(null);
 
   // Free Lead Discovery Modal State
   const [isDiscoverModalOpen, setIsDiscoverModalOpen] = useState(false);
-  const [discoverNiche, setDiscoverNiche] = useState('Plumbers');
-  const [discoverLocation, setDiscoverLocation] = useState('Boston, MA');
+  const [discoverNiche, setDiscoverNiche] = useState('restaurants and premium dining');
+  const [discoverLocation, setDiscoverLocation] = useState('Victoria Island, Lagos, Nigeria');
+  const [discoverKeyword, setDiscoverKeyword] = useState('');
+  const [discoverBusinessName, setDiscoverBusinessName] = useState('');
   const [discoverLimit, setDiscoverLimit] = useState(20);
   const [discoverResult, setDiscoverResult] = useState<any | null>(null);
+
+  const { data: targetingConfig } = useQuery({
+    queryKey: ['settings-targeting'],
+    queryFn: () => apiFetch('/api/settings/targeting'),
+    staleTime: 60000,
+  });
 
   const queryParams = new URLSearchParams();
   if (search) queryParams.set('search', search);
   if (validationFilter !== 'ALL') queryParams.set('validationStatus', validationFilter);
   if (crmFilter !== 'ALL') queryParams.set('crmStatus', crmFilter);
+  if (priorityFilter !== 'ALL') queryParams.set('priority', priorityFilter);
   if (cursor) queryParams.set('cursor', cursor);
   queryParams.set('limit', '25');
 
@@ -148,11 +161,27 @@ export default function LeadsPage() {
     });
   };
 
+  const researchLeadMutation = useMutation({
+    mutationFn: (leadId: string) =>
+      apiFetch(`/api/leads/${leadId}/research`, {
+        method: 'POST',
+      }),
+    onSuccess: (updated: any) => {
+      setSelectedLead(updated);
+      queryClient.invalidateQueries({ queryKey: ['leads'] });
+    },
+    onError: (err: any) => {
+      alert(`Website research failed: ${err.message}`);
+    },
+  });
+
   const handleStartDiscovery = () => {
     setDiscoverResult(null);
     discoverMutation.mutate({
       niche: discoverNiche,
       location: discoverLocation,
+      keyword: discoverKeyword.trim() || undefined,
+      businessName: discoverBusinessName.trim() || undefined,
       limit: Number(discoverLimit) || 20,
       saveToDb: true,
     });
@@ -219,10 +248,19 @@ export default function LeadsPage() {
       ),
     },
     {
-      header: 'Contact Email',
+      header: 'Contact Channels',
       cell: (lead) => (
-        <div>
-          <div className="text-xs font-mono">{lead.email}</div>
+        <div className="space-y-0.5">
+          {lead.email ? (
+            <div className="text-xs font-mono truncate max-w-[190px]">{lead.email}</div>
+          ) : (
+            <div className="text-[11px] text-muted-foreground italic">No email listed</div>
+          )}
+          {(lead.whatsappNumber || lead.phone) && (
+            <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+              {lead.whatsappNumber ? `WA: ${lead.whatsappNumber}` : lead.phone}
+            </div>
+          )}
           {lead.firstName && (
             <div className="text-[11px] text-muted-foreground">{lead.firstName}</div>
           )}
@@ -233,14 +271,21 @@ export default function LeadsPage() {
       header: 'Location / Category',
       cell: (lead) => (
         <div className="text-xs">
-          <div>{[lead.city, lead.state].filter(Boolean).join(', ') || '-'}</div>
+          <div>{[lead.city, lead.country].filter(Boolean).join(', ') || '-'}</div>
           <div className="text-[11px] text-muted-foreground">{lead.category || 'General'}</div>
         </div>
       ),
     },
     {
-      header: 'Validation',
-      cell: (lead) => <StatusBadge status={lead.validationStatus} />,
+      header: 'AI Score',
+      cell: (lead) => (
+        <div className="flex items-center space-x-1.5">
+          <span className="font-bold text-xs font-mono">
+            {lead.leadScore !== null && lead.leadScore !== undefined ? `${lead.leadScore}/100` : '—'}
+          </span>
+          {lead.priority && <StatusBadge status={lead.priority} />}
+        </div>
+      ),
     },
     {
       header: 'CRM Stage',
@@ -309,12 +354,12 @@ export default function LeadsPage() {
 
       {/* Filter Bar */}
       <Card className="p-4 shadow-sm space-y-3">
-        <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-5">
           <div className="relative">
             <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
               type="text"
-              placeholder="Search business, email, city..."
+              placeholder="Search business, email, phone, city..."
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
@@ -322,6 +367,23 @@ export default function LeadsPage() {
               }}
               className="pl-9 h-9 text-xs"
             />
+          </div>
+
+          <div>
+            <select
+              value={priorityFilter}
+              onChange={(e) => {
+                setPriorityFilter(e.target.value);
+                setCursor(undefined);
+              }}
+              className="w-full h-9 rounded-md border border-input bg-background px-3 py-1 text-xs shadow-sm focus:outline-none focus:ring-1 focus:ring-primary"
+            >
+              <option value="ALL">All Priorities</option>
+              <option value="HIGH">HIGH Priority (70+)</option>
+              <option value="MEDIUM">MEDIUM Priority (45-69)</option>
+              <option value="LOW">LOW Priority (&lt;45)</option>
+              <option value="NOT_ELIGIBLE">NOT ELIGIBLE</option>
+            </select>
           </div>
 
           <div>
@@ -338,6 +400,7 @@ export default function LeadsPage() {
               <option value="RISKY">RISKY</option>
               <option value="INVALID">INVALID</option>
               <option value="SUPPRESSED">SUPPRESSED</option>
+              <option value="UNKNOWN">PHONE / UNVERIFIED EMAIL</option>
             </select>
           </div>
 
@@ -352,16 +415,20 @@ export default function LeadsPage() {
             >
               <option value="ALL">All CRM Stages</option>
               <option value="IMPORTED">IMPORTED</option>
+              <option value="RESEARCHED">RESEARCHED</option>
+              <option value="QUALIFIED">QUALIFIED</option>
+              <option value="OUTREACH_ELIGIBLE">OUTREACH ELIGIBLE</option>
               <option value="VALIDATED">VALIDATED</option>
               <option value="CONTACTED">CONTACTED</option>
               <option value="REPLIED">REPLIED</option>
               <option value="INTERESTED">INTERESTED</option>
+              <option value="NEGOTIATION">NEGOTIATION</option>
               <option value="WON">WON</option>
               <option value="LOST">LOST</option>
             </select>
           </div>
 
-          {(search || validationFilter !== 'ALL' || crmFilter !== 'ALL') && (
+          {(search || validationFilter !== 'ALL' || crmFilter !== 'ALL' || priorityFilter !== 'ALL') && (
             <Button
               variant="ghost"
               size="sm"
@@ -369,6 +436,7 @@ export default function LeadsPage() {
                 setSearch('');
                 setValidationFilter('ALL');
                 setCrmFilter('ALL');
+                setPriorityFilter('ALL');
                 setCursor(undefined);
               }}
               className="h-9 text-xs text-muted-foreground"
@@ -453,17 +521,28 @@ export default function LeadsPage() {
               </div>
             </DialogHeader>
 
-            <div className="grid grid-cols-2 gap-4 py-4 text-xs">
+            <div className="grid grid-cols-2 gap-4 py-4 text-xs max-h-[68vh] overflow-y-auto pr-1">
               <div className="space-y-1">
                 <span className="font-semibold text-muted-foreground flex items-center">
                   <Mail className="h-3.5 w-3.5 mr-1" /> Email Address
                 </span>
-                <p className="font-mono text-foreground font-medium">{selectedLead.email}</p>
+                <p className="font-mono text-foreground font-medium">{selectedLead.email || 'Not listed'}</p>
               </div>
 
               <div className="space-y-1">
                 <span className="font-semibold text-muted-foreground flex items-center">
-                  <Globe className="h-3.5 w-3.5 mr-1" /> Website
+                  <Phone className="h-3.5 w-3.5 mr-1" /> Phone / WhatsApp
+                </span>
+                <p className="font-mono text-foreground font-medium">
+                  {selectedLead.whatsappNumber
+                    ? `WA: ${selectedLead.whatsappNumber}${selectedLead.phone ? ` · Tel: ${selectedLead.phone}` : ''}`
+                    : selectedLead.phone || 'Not listed'}
+                </p>
+              </div>
+
+              <div className="space-y-1">
+                <span className="font-semibold text-muted-foreground flex items-center">
+                  <Globe className="h-3.5 w-3.5 mr-1" /> Website ({selectedLead.websiteStatus || 'UNKNOWN'})
                 </span>
                 <p className="text-foreground font-medium">
                   {selectedLead.website ? (
@@ -471,12 +550,12 @@ export default function LeadsPage() {
                       href={selectedLead.website.startsWith('http') ? selectedLead.website : `https://${selectedLead.website}`}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-primary underline"
+                      className="text-primary underline break-all"
                     >
                       {selectedLead.website}
                     </a>
                   ) : (
-                    'N/A'
+                    'No website listed'
                   )}
                 </p>
               </div>
@@ -486,7 +565,7 @@ export default function LeadsPage() {
                   <MapPin className="h-3.5 w-3.5 mr-1" /> Location
                 </span>
                 <p className="text-foreground">
-                  {[selectedLead.city, selectedLead.state, selectedLead.country]
+                  {[selectedLead.address, selectedLead.city, selectedLead.state, selectedLead.country]
                     .filter(Boolean)
                     .join(', ') || 'N/A'}
                 </p>
@@ -499,6 +578,86 @@ export default function LeadsPage() {
                 <p className="text-foreground">{selectedLead.category || 'General Business'}</p>
               </div>
 
+              <div className="space-y-1">
+                <span className="font-semibold text-muted-foreground flex items-center">
+                  <Target className="h-3.5 w-3.5 mr-1" /> Opportunity Score
+                </span>
+                <div className="flex items-center space-x-2">
+                  <span className="font-bold text-sm font-mono">
+                    {selectedLead.leadScore !== null && selectedLead.leadScore !== undefined
+                      ? `${selectedLead.leadScore} / 100`
+                      : 'Not scored yet'}
+                  </span>
+                  {selectedLead.priority && <StatusBadge status={selectedLead.priority} />}
+                </div>
+              </div>
+
+              {/* Explainable Score Breakdown */}
+              {selectedLead.scoreBreakdown && (
+                <div className="col-span-2 space-y-2 border-t pt-3">
+                  <span className="font-semibold text-muted-foreground flex items-center">
+                    <Activity className="h-3.5 w-3.5 mr-1" /> Explainable Score Breakdown
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {[
+                      { key: 'digitalOpportunity', label: 'Digital Improvement Opportunity (30%)' },
+                      { key: 'businessFit', label: 'Business Fit (25%)' },
+                      { key: 'commercialPotential', label: 'Commercial Potential (25%)' },
+                      { key: 'contactability', label: 'Contactability & Eligibility (20%)' },
+                    ].map(({ key, label }) => {
+                      const bucket = selectedLead.scoreBreakdown?.[key];
+                      if (!bucket) return null;
+                      return (
+                        <div key={key} className="p-2.5 rounded-lg border bg-muted/30 space-y-1">
+                          <div className="flex items-center justify-between font-semibold text-foreground">
+                            <span>{label}</span>
+                            <span className="font-mono text-primary">
+                              {bucket.score}/{bucket.max}
+                            </span>
+                          </div>
+                          <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-muted-foreground">
+                            {(bucket.reasons || []).map((r: string, i: number) => (
+                              <li key={i}>{r}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Live Website Research Findings */}
+              {selectedLead.researchSummary && (
+                <div className="col-span-2 space-y-2 border-t pt-3">
+                  <span className="font-semibold text-muted-foreground">Website Audit &amp; Opportunities Detected</span>
+                  <div className="flex flex-wrap gap-1.5 text-[11px]">
+                    <span className={`px-2 py-0.5 rounded border ${selectedLead.researchSummary.isHttps ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/30' : 'bg-rose-500/10 text-rose-700 border-rose-500/30'}`}>
+                      {selectedLead.researchSummary.isHttps ? 'HTTPS OK' : 'No HTTPS'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border ${selectedLead.researchSummary.hasMobileViewport ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/30' : 'bg-amber-500/10 text-amber-700 border-amber-500/30'}`}>
+                      {selectedLead.researchSummary.hasMobileViewport ? 'Mobile Viewport OK' : 'Missing Mobile Viewport'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border ${selectedLead.researchSummary.hasBooking ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/30' : 'bg-muted text-muted-foreground'}`}>
+                      {selectedLead.researchSummary.hasBooking ? 'Booking Detected' : 'No Online Booking'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border ${selectedLead.researchSummary.hasEnquiryForm ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/30' : 'bg-muted text-muted-foreground'}`}>
+                      {selectedLead.researchSummary.hasEnquiryForm ? 'Enquiry Form Detected' : 'No Enquiry Form'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded border ${selectedLead.researchSummary.hasPayment || selectedLead.researchSummary.hasOnlineOrdering ? 'bg-emerald-500/10 text-emerald-700 border-emerald-500/30' : 'bg-muted text-muted-foreground'}`}>
+                      {selectedLead.researchSummary.hasPayment || selectedLead.researchSummary.hasOnlineOrdering ? 'Payments/Ordering OK' : 'No Online Checkout'}
+                    </span>
+                  </div>
+                  {(selectedLead.researchSummary.opportunitiesDetected || []).length > 0 && (
+                    <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-foreground bg-muted/40 p-2.5 rounded-md">
+                      {selectedLead.researchSummary.opportunitiesDetected.map((opp: string, idx: number) => (
+                        <li key={idx}>{opp}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
               <div className="col-span-2 space-y-1 border-t pt-3">
                 <span className="font-semibold text-muted-foreground">Notes &amp; Context</span>
                 <p className="text-foreground bg-muted/40 p-2.5 rounded-md min-h-[50px]">
@@ -508,26 +667,41 @@ export default function LeadsPage() {
             </div>
 
             <DialogFooter className="flex justify-between sm:justify-between border-t pt-3">
-              <Button
-                variant="destructive"
-                size="sm"
-                onClick={() => {
-                  apiFetch('/api/leads/bulk', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                      leadIds: [selectedLead.id],
-                      action: 'SUPPRESS',
-                      suppressionReason: 'MANUAL_LEAD_VIEW_SUPPRESSION',
-                    }),
-                  }).then(() => {
-                    refetch();
-                    setSelectedLead(null);
-                  });
-                }}
-              >
-                <ShieldBan className="h-4 w-4 mr-1.5" />
-                Suppress Email
-              </Button>
+              <div className="flex items-center space-x-2">
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => {
+                    apiFetch('/api/leads/bulk', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        leadIds: [selectedLead.id],
+                        action: 'SUPPRESS',
+                        suppressionReason: 'MANUAL_LEAD_VIEW_SUPPRESSION',
+                      }),
+                    }).then(() => {
+                      refetch();
+                      setSelectedLead(null);
+                    });
+                  }}
+                >
+                  <ShieldBan className="h-4 w-4 mr-1.5" />
+                  Suppress
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={researchLeadMutation.isPending}
+                  onClick={() => researchLeadMutation.mutate(selectedLead.id)}
+                >
+                  {researchLeadMutation.isPending ? (
+                    <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 mr-1.5 text-primary" />
+                  )}
+                  Research &amp; Re-Score
+                </Button>
+              </div>
               <Button variant="outline" size="sm" onClick={() => setSelectedLead(null)}>
                 Close
               </Button>
@@ -549,36 +723,75 @@ export default function LeadsPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-4 py-2">
+          <div className="space-y-3 py-2">
             <div>
               <label className="text-xs font-semibold text-foreground block mb-1">
-                Target Business Niche
+                Target Business Category
               </label>
               <Input
                 value={discoverNiche}
                 onChange={(e) => setDiscoverNiche(e.target.value)}
-                placeholder="e.g. Plumbers, Accountants, Dentists, Roofers"
+                list="configured-categories"
+                placeholder="e.g. restaurants and premium dining, hotels, real estate"
                 className="text-xs"
                 disabled={discoverMutation.isPending}
               />
+              <datalist id="configured-categories">
+                {(targetingConfig?.categories || []).map((c: string) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
             </div>
 
             <div>
               <label className="text-xs font-semibold text-foreground block mb-1">
-                City / Location
+                Target Market (Country / City / District)
               </label>
               <Input
                 value={discoverLocation}
                 onChange={(e) => setDiscoverLocation(e.target.value)}
-                placeholder="e.g. Boston, MA or Dallas, TX or Miami, FL"
+                list="configured-markets"
+                placeholder="e.g. Victoria Island, Lagos, Nigeria or Austin, TX"
                 className="text-xs"
                 disabled={discoverMutation.isPending}
               />
+              <datalist id="configured-markets">
+                {(targetingConfig?.markets || []).map((m: any) => (
+                  <option key={m.label} value={m.label} />
+                ))}
+              </datalist>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-xs font-semibold text-foreground block mb-1">
+                  Keyword (Optional)
+                </label>
+                <Input
+                  value={discoverKeyword}
+                  onChange={(e) => setDiscoverKeyword(e.target.value)}
+                  placeholder="e.g. fine dining, rooftop"
+                  className="text-xs"
+                  disabled={discoverMutation.isPending}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-foreground block mb-1">
+                  Business Name (Optional)
+                </label>
+                <Input
+                  value={discoverBusinessName}
+                  onChange={(e) => setDiscoverBusinessName(e.target.value)}
+                  placeholder="Specific business"
+                  className="text-xs"
+                  disabled={discoverMutation.isPending}
+                />
+              </div>
             </div>
 
             <div>
               <label className="text-xs font-semibold text-foreground block mb-1">
-                Max Leads to Extract
+                Max Leads to Research &amp; Score
               </label>
               <Input
                 type="number"

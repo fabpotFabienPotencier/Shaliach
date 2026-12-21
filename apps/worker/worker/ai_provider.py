@@ -199,9 +199,9 @@ class GroqAiProvider:
         guidelines = prompt_guidelines or kwargs.get("prompt_guidelines")
 
         default_fallback = {
-            "subject": f"Quick question regarding {biz_name}",
-            "textBody": f"Hi {first_name},\n\nI came across {biz_name} in {city} and wanted to reach out. At {sender_comp}, we help businesses like yours upgrade their digital presence, improve customer acquisition, and modernize online booking.\n\nWould you be open to a quick 5-minute conversation sometime this week?\n\nBest regards,\n{sender_name}\n{sender_comp}",
-            "htmlBody": f"<p>Hi {first_name},</p><p>I came across <strong>{biz_name}</strong> in {city} and wanted to reach out. At {sender_comp}, we help businesses like yours upgrade their digital presence, improve customer acquisition, and modernize online booking.</p><p>Would you be open to a quick 5-minute conversation sometime this week?</p><p>Best regards,<br><strong>{sender_name}</strong><br>{sender_comp}</p>",
+            "subject": f"Quick question about {biz_name}",
+            "textBody": f"Hi, just curious — are you the owner of {biz_name}?\n\nI came across {biz_name} in {city} and wanted to check before sharing a quick idea.\n\nBest regards,\n{sender_name}\n{sender_comp}",
+            "htmlBody": f"<p>Hi, just curious — are you the owner of <strong>{biz_name}</strong>?</p><p>I came across {biz_name} in {city} and wanted to check before sharing a quick idea.</p><p>Best regards,<br><strong>{sender_name}</strong><br>{sender_comp}</p>",
             "confidence": 0.92,
             "warnings": [],
             "model": "template-fallback",

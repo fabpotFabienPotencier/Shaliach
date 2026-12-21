@@ -6,7 +6,7 @@ from ..config import get_settings
 from ..database import get_db
 from ..dependencies import get_current_user
 from ..models.user import User
-from ..schemas.settings import SenderProfileSchema, UpdateSenderProfileSchema, UpdateSettingSchema
+from ..schemas.settings import SenderProfileSchema, UpdateSenderProfileSchema, UpdateSettingSchema, TargetingConfigSchema
 from ..services.audit_service import AuditService
 from ..services.settings_service import SettingsService
 from ..storage import get_storage, StorageService
@@ -70,6 +70,23 @@ async def update_setting(
     current_user: User = Depends(get_current_user),
 ):
     return await service.update_setting(dto, current_user.id)
+
+
+@router.get("/targeting")
+async def get_targeting_config(
+    service: SettingsService = Depends(get_settings_service),
+    current_user: User = Depends(get_current_user),
+):
+    return await service.get_targeting_config()
+
+
+@router.put("/targeting")
+async def update_targeting_config(
+    dto: TargetingConfigSchema,
+    service: SettingsService = Depends(get_settings_service),
+    current_user: User = Depends(get_current_user),
+):
+    return await service.update_targeting_config(dto, current_user.id)
 
 
 @router.get("/branding")

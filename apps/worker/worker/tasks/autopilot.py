@@ -9,6 +9,7 @@ Handles:
 import asyncio
 from datetime import datetime, timezone, timedelta
 import html
+import json
 
 import logging
 import re
@@ -23,105 +24,128 @@ from app.models.lead import Lead
 from app.models.campaign import Campaign
 from app.models.email import EmailMessage
 from app.models.conversation import InboundMessage
+from app.models.setting import Setting
+from app.models.suppression import SuppressionEntry
 from app.enums import ValidationStatus, CrmStatus, EmailStatus
 from app.services.lead_finder import LeadFinderService
+from app.services.lead_research import (
+    DEFAULT_TARGET_MARKETS,
+    DEFAULT_TARGET_CATEGORIES,
+    DEFAULT_OPENING_TEMPLATE,
+    DEFAULT_FOLLOWUP_TEMPLATE,
+)
 from app.services.telegram_service import get_telegram_service
 from ..ai_provider import GroqAiProvider
 
 logger = logging.getLogger("shaliach.worker.autopilot")
 
-TARGET_NICHES = [
-    "restaurant",
-    "med spa",
-    "cosmetic dentist",
-    "roofing contractor",
-    "hvac contractor",
-    "plumbing contractor",
-    "custom home builder",
-    "commercial real estate",
-    "corporate law firm",
-    "orthodontist",
-    "solar installation",
-    "landscaping company",
-    "auto repair",
-    "specialty medical clinic",
-    "architectural firm",
-    "accounting firm",
-    "freight logistics brokerage",
-]
+TARGET_NICHES = DEFAULT_TARGET_CATEGORIES
+TARGET_CITIES = [m["label"] for m in DEFAULT_TARGET_MARKETS if m.get("enabled", True)]
 
 
-TARGET_CITIES = [
-    "Austin, TX",
-    "Dallas, TX",
-    "Houston, TX",
-    "Miami, FL",
-    "Tampa, FL",
-    "Orlando, FL",
-    "Atlanta, GA",
-    "Nashville, TN",
-    "Charlotte, NC",
-    "Raleigh, NC",
-    "Denver, CO",
-    "Phoenix, AZ",
-    "Scottsdale, AZ",
-    "San Diego, CA",
-    "Boston, MA",
-    "Chicago, IL",
-    "Seattle, WA",
-    "Las Vegas, NV",
-    "Salt Lake City, UT",
-    "San Antonio, TX",
-    "Columbus, OH",
-    "Indianapolis, IN",
-    "Kansas City, MO",
-    "Portland, OR",
-]
+async def _load_runtime_targeting_config(db) -> dict:
+    """Load configurable target markets, categories, daily target, and outreach hooks from Postgres settings."""
+    rows = (await db.execute(select(Setting))).scalars().all()
+    cfg = {r.key: r.value for r in rows}
+
+    markets = DEFAULT_TARGET_MARKETS
+    if cfg.get("discovery_target_markets"):
+        try:
+            parsed_m = json.loads(cfg["discovery_target_markets"])
+            if isinstance(parsed_m, list) and parsed_m:
+                markets = parsed_m
+        except Exception:
+            pass
+
+    enabled_locations = [m.get("label") for m in markets if m.get("enabled", True) and m.get("label")]
+    if not enabled_locations:
+        enabled_locations = TARGET_CITIES
+
+    categories = DEFAULT_TARGET_CATEGORIES
+    if cfg.get("discovery_target_categories"):
+        try:
+            parsed_c = json.loads(cfg["discovery_target_categories"])
+            if isinstance(parsed_c, list) and parsed_c:
+                categories = [str(x).strip() for x in parsed_c if str(x).strip()]
+        except Exception:
+            pass
+
+    try:
+        daily_target = max(10, min(100, int(cfg.get("discovery_daily_target") or 40)))
+    except Exception:
+        daily_target = 40
+
+    return {
+        "locations": enabled_locations,
+        "categories": categories,
+        "daily_target": daily_target,
+        "opening_template": str(cfg.get("outreach_opening_template") or DEFAULT_OPENING_TEMPLATE),
+        "followup_template": str(cfg.get("outreach_followup_template") or DEFAULT_FOLLOWUP_TEMPLATE),
+    }
 
 
 async def auto_discover_leads(ctx: dict) -> dict:
-    """Scheduled task: Discovers fresh verified high-ticket business leads with deep page tracking."""
+    """Scheduled task: Discovers & researches fresh prospects across configurable markets and categories."""
     redis = get_redis()
     is_paused = await redis.get("autopilot:discovery:paused")
     if is_paused:
         logger.info("Autopilot lead discovery is paused.")
         return {"status": "paused"}
 
-    # Rotate through niche and city combinations
-    idx = int(await redis.get("autopilot:rotation_idx") or 0)
-    niche = TARGET_NICHES[idx % len(TARGET_NICHES)]
-    city = TARGET_CITIES[(idx // len(TARGET_NICHES)) % len(TARGET_CITIES)]
-    await redis.set("autopilot:rotation_idx", str(idx + 1))
-
-    # Deep pagination cursor per (niche, city) so repeated visits dig deeper (pages 1..8) instead of looping Page 1
-    safe_niche = niche.replace(" ", "_").lower()
-    safe_city = city.split(",")[0].strip().replace(" ", "_").lower()
-    page_key = f"autopilot:b2b_page:{safe_niche}:{safe_city}"
-    current_page = int(await redis.get(page_key) or 1)
-    if current_page > 8:
-        current_page = 1
-    await redis.set(page_key, str(current_page + 1))
-
-    logger.info(f"Autopilot discovering leads for niche='{niche}', city='{city}', page={current_page}")
+    today_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     async with async_session_factory() as db:
+        runtime_cfg = await _load_runtime_targeting_config(db)
+        daily_target = runtime_cfg["daily_target"]
+        researched_today = int(await redis.get(f"discovery:daily_researched:{today_key}") or 0)
+        if researched_today >= daily_target:
+            logger.info(f"Daily researched prospect target reached ({researched_today}/{daily_target}).")
+            return {"status": "daily_target_reached", "researchedToday": researched_today}
+
+        active_categories = runtime_cfg["categories"]
+        active_locations = runtime_cfg["locations"]
+
+        idx = int(await redis.get("autopilot:rotation_idx") or 0)
+        niche = active_categories[idx % len(active_categories)]
+        city = active_locations[(idx // len(active_categories)) % len(active_locations)]
+        await redis.set("autopilot:rotation_idx", str(idx + 1))
+
+        # Deep pagination cursor per (niche, city) so repeated visits dig deeper (pages 1..8) instead of looping Page 1
+        safe_niche = re.sub(r"[^a-z0-9]+", "_", niche.lower()).strip("_")
+        safe_city = re.sub(r"[^a-z0-9]+", "_", city.lower()).strip("_")
+        page_key = f"autopilot:b2b_page:{safe_niche}:{safe_city}"
+        current_page = int(await redis.get(page_key) or 1)
+        if current_page > 8:
+            current_page = 1
+        await redis.set(page_key, str(current_page + 1))
+
+        remaining_quota = max(1, min(15, daily_target - researched_today))
+        logger.info(f"Autopilot discovering leads for category='{niche}', market='{city}', page={current_page}, limit={remaining_quota}")
+
         finder = LeadFinderService(db=db)
         result = await finder.discover_leads(
             niche=niche,
             location=city,
-            limit=12,
+            limit=remaining_quota,
             save_to_db=True,
             page=current_page,
         )
 
         leads = result.get("leads", [])
+        saved_count = result.get("savedToDatabase", 0)
+        if saved_count > 0:
+            await redis.incrby(f"discovery:daily_researched:{today_key}", saved_count)
+            await redis.expire(f"discovery:daily_researched:{today_key}", 86400 * 2)
+
         if leads:
             sample_leads = [
                 {
                     "business_name": l.get("business_name"),
                     "first_name": l.get("first_name"),
                     "email": l.get("email"),
-                    "phone": l.get("phone"),
+                    "phone": l.get("phone") or l.get("whatsapp_number"),
+                    "score": l.get("lead_score"),
+                    "priority": l.get("priority"),
                 }
                 for l in leads[:4]
             ]
@@ -133,7 +157,14 @@ async def auto_discover_leads(ctx: dict) -> dict:
                 sample_leads=sample_leads,
             )
 
-    return {"status": "completed", "niche": niche, "city": city, "page": current_page, "found": len(leads)}
+    return {
+        "status": "completed",
+        "niche": niche,
+        "city": city,
+        "page": current_page,
+        "found": len(leads),
+        "saved": saved_count,
+    }
 
 
 async def auto_drip_outreach(ctx: dict) -> dict:
@@ -158,7 +189,9 @@ async def auto_drip_outreach(ctx: dict) -> dict:
         return {"status": "outside_hours"}
 
     async with async_session_factory() as db:
-        # 1. PRIORITY: Check if any contacted lead is due for a 3-day follow-up bump
+        runtime_cfg = await _load_runtime_targeting_config(db)
+
+        # 1. PRIORITY: Check if any contacted lead is due for a 3-day evidence-based follow-up bump
         three_days_ago = datetime.now(timezone.utc) - timedelta(days=3)
         fourteen_days_ago = datetime.now(timezone.utc) - timedelta(days=14)
 
@@ -170,6 +203,9 @@ async def auto_drip_outreach(ctx: dict) -> dict:
             )
             .where(
                 and_(
+                    Lead.email.is_not(None),
+                    Lead.normalized_email.is_not(None),
+                    ~Lead.normalized_email.in_(select(SuppressionEntry.normalized_email)),
                     Lead.crm_status == CrmStatus.CONTACTED.value,
                     Lead.last_contacted_at <= three_days_ago,
                     Lead.last_contacted_at >= fourteen_days_ago,
@@ -187,6 +223,9 @@ async def auto_drip_outreach(ctx: dict) -> dict:
             biz_name = followup_lead.business_name or "there"
             first_name = followup_lead.first_name or ""
             niche = followup_lead.category or "business"
+            research = followup_lead.research_summary or {}
+            opps = research.get("opportunitiesDetected") or []
+            opportunity_hint = opps[0].lower() if opps else "a digital conversion opportunity that could bring more direct customers"
 
             # Find previous email subject to keep the natural thread
             prev_msg_stmt = (
@@ -196,21 +235,24 @@ async def auto_drip_outreach(ctx: dict) -> dict:
                 .limit(1)
             )
             prev_msg = (await db.execute(prev_msg_stmt)).scalar_one_or_none()
-            orig_subject = prev_msg.subject if prev_msg else f"Quick question for {biz_name}"
+            orig_subject = prev_msg.subject if prev_msg else f"Quick question about {biz_name}"
             follow_subject = orig_subject if orig_subject.lower().startswith("re:") else f"Re: {orig_subject}"
 
             ai = GroqAiProvider()
+            followup_hook = runtime_cfg["followup_template"].format(
+                business_name=biz_name,
+                opportunity_hint=opportunity_hint,
+            )
             bump_prompt = (
-                f"Write a friendly 2-sentence follow-up bump to {first_name or biz_name} ({niche}). "
-                f"Sender is Joshua Caleb (Fixhubtech). "
-                f"Keep it under 35 words. Reference our previous note about upgrading their website and online booking/quote capture so more local customers convert directly. "
-                f"Ask if they'd like a quick free preview mockup or if they're already covered this quarter."
+                f"Write a friendly 2-sentence follow-up email to {first_name or biz_name} ({niche}). "
+                f"Sender is Joshua Caleb (FixHubTech). Keep it under 50 words, conversational, no tech jargon. "
+                f"Include this evidence-based angle: '{followup_hook}'. "
+                f"Do NOT invent any other claims outside: {opportunity_hint}."
             )
             default_bump = (
                 f"Hi {first_name or 'there'},\n\n"
-                f"Just floating this back up in case my earlier note got buried.\n\n"
-                f"Would you be open to seeing a quick website + instant booking preview for {biz_name}, or are you all set right now?\n\n"
-                f"Best regards,\nJoshua Caleb\nFixhubtech"
+                f"{followup_hook}\n\n"
+                f"Best,\nJoshua Caleb\nFixHubTech"
             )
 
             try:
@@ -255,29 +297,42 @@ async def auto_drip_outreach(ctx: dict) -> dict:
             logger.info(f"Autopilot sent 3-day follow-up bump to {followup_lead.email} ({biz_name})")
             return {"status": "follow_up_sent", "email": followup_lead.email, "business": biz_name}
 
-        # 2. If no follow-up is due, proceed with fresh uncontacted lead
+        # 2. Proceed with highest-scoring uncontacted, non-suppressed lead with verified email
         stmt = (
             select(Lead)
             .where(
                 and_(
+                    Lead.email.is_not(None),
+                    Lead.normalized_email.is_not(None),
+                    ~Lead.normalized_email.in_(select(SuppressionEntry.normalized_email)),
+                    ~Lead.id.in_(select(EmailMessage.lead_id)),
                     Lead.validation_status.in_([ValidationStatus.VALID.value, ValidationStatus.RISKY.value]),
-                    Lead.crm_status == CrmStatus.IMPORTED.value,
+                    Lead.crm_status.in_([
+                        CrmStatus.IMPORTED.value,
+                        CrmStatus.RESEARCHED.value,
+                        CrmStatus.QUALIFIED.value,
+                        CrmStatus.OUTREACH_ELIGIBLE.value,
+                        CrmStatus.VALIDATED.value,
+                    ]),
+                    or_(Lead.priority.is_(None), Lead.priority != "NOT_ELIGIBLE"),
                     Lead.last_contacted_at.is_(None),
                     or_(Lead.source.is_(None), ~Lead.source.like("social_collab_%")),
                 )
             )
-            .order_by(Lead.created_at.desc())
+            .order_by(Lead.lead_score.desc().nullslast(), Lead.created_at.desc())
             .limit(1)
         )
         lead = (await db.execute(stmt)).scalar_one_or_none()
         if not lead:
             return {"status": "no_pending_leads"}
 
-        # Generate outreach email via Groq AI
+        # Generate curiosity-first outreach email via Groq AI
         ai = GroqAiProvider()
         biz_name = lead.business_name or "there"
         first_name = lead.first_name or ""
         niche = lead.category or "business"
+        city_loc = ", ".join([p for p in [lead.city, lead.country] if p])
+        opening_line = runtime_cfg["opening_template"].format(business_name=biz_name)
 
         is_social = bool(lead.source and lead.source.startswith("social_collab_"))
 
@@ -301,20 +356,17 @@ async def auto_drip_outreach(ctx: dict) -> dict:
             )
         else:
             prompt = (
-                f"Write a short, high-converting 1-to-1 cold email to {first_name or biz_name} ({niche}). "
-                f"Sender is Joshua Caleb (Fixhubtech). "
-                f"You build fast, modern websites, instant quote/booking portals, and automated follow-up systems "
-                f"that turn local Google visitors into direct paying customers (without losing leads to slow pages or third-party fees). "
-                f"Keep it under 80 words. Sound like a helpful founder writing personally to a business owner — NO tech jargon like 'APIs' or 'Python'. "
-                f"Ask if they'd like a quick 2-minute custom preview or brief chat this week."
+                f"Write a very short curiosity-first 1-to-1 cold email to {biz_name} ({niche} in {city_loc or 'your area'}). "
+                f"Sender is Joshua Caleb (FixHubTech). "
+                f"MUST start with or center around this exact curiosity opener: '{opening_line}'. "
+                f"Do NOT pitch services heavily in the first message — create curiosity first so the owner confirms and replies. "
+                f"Keep it under 45 words. No corporate jargon, no invented claims."
             )
-            fallback_subject = f"Quick idea for {biz_name}"
+            fallback_subject = f"Quick question about {biz_name}"
             fallback_body = (
-                f"Hi {first_name or 'there'},\n\n"
-                f"I was checking out {biz_name} online and wanted to reach out directly.\n\n"
-                f"We build fast, mobile-ready websites and instant booking/quote portals for {niche.lower()} businesses so local customers book with you directly instead of bouncing to competitors.\n\n"
-                f"Would you be open to a quick 2-minute preview of what this could look like for {biz_name}?\n\n"
-                f"Best regards,\nJoshua Caleb\nFixhubtech"
+                f"{opening_line}\n\n"
+                f"I came across {biz_name}{' in ' + city_loc if city_loc else ''} while researching {niche.lower()} businesses and wanted to confirm before sending over a quick idea.\n\n"
+                f"Best,\nJoshua Caleb\nFixHubTech"
             )
 
         try:

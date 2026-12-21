@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import String, Text, DateTime, Numeric, ForeignKey, Index, func
+from sqlalchemy import String, Text, Integer, DateTime, Numeric, JSON, ForeignKey, Index, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..database import Base
@@ -15,9 +15,12 @@ class Lead(Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     business_name: Mapped[str | None] = mapped_column(String, nullable=True)
-    email: Mapped[str] = mapped_column(String, nullable=False)
+    email: Mapped[str | None] = mapped_column(String, nullable=True)
     normalized_email: Mapped[str | None] = mapped_column(String, nullable=True)
     first_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    phone: Mapped[str | None] = mapped_column(String, nullable=True)
+    whatsapp_number: Mapped[str | None] = mapped_column(String, nullable=True)
+    address: Mapped[str | None] = mapped_column(Text, nullable=True)
     website: Mapped[str | None] = mapped_column(String, nullable=True)
     category: Mapped[str | None] = mapped_column(String, nullable=True)
     city: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -25,6 +28,13 @@ class Lead(Base):
     country: Mapped[str | None] = mapped_column(String, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     source: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    lead_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    priority: Mapped[str | None] = mapped_column(String, nullable=True)
+    website_status: Mapped[str | None] = mapped_column(String, nullable=True)
+    research_summary: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    score_breakdown: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    researched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     validation_status: Mapped[str] = mapped_column(String, nullable=False, server_default="UNKNOWN")
     crm_status: Mapped[str] = mapped_column(String, nullable=False, server_default="IMPORTED")
@@ -77,4 +87,7 @@ class Lead(Base):
         Index("ix_leads_import_job_id", "import_job_id"),
         Index("ix_leads_created_at", "created_at"),
         Index("ix_leads_last_contacted_at", "last_contacted_at"),
+        Index("ix_leads_lead_score", "lead_score"),
+        Index("ix_leads_priority", "priority"),
+        Index("ix_leads_whatsapp_number", "whatsapp_number"),
     )

@@ -8,9 +8,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models.sender_profile import SenderProfile
 from ..models.setting import Setting
-from ..schemas.settings import SenderProfileSchema, UpdateSenderProfileSchema, UpdateSettingSchema
+from ..schemas.settings import SenderProfileSchema, UpdateSenderProfileSchema, UpdateSettingSchema, TargetingConfigSchema
 from ..errors import NotFoundError
 from .audit_service import AuditService
+from .lead_research import (
+    DEFAULT_TARGET_MARKETS,
+    DEFAULT_TARGET_CATEGORIES,
+    DEFAULT_OPENING_TEMPLATE,
+    DEFAULT_FOLLOWUP_TEMPLATE,
+)
 
 logger = logging.getLogger("shaliach.settings")
 
@@ -183,3 +189,39 @@ class SettingsService:
         )
 
         return {"id": s.id, "key": s.key, "value": dto.value}
+
+    async def get_targeting_config(self) -> dict[str, Any]:
+        """Return configurable target markets, business categories, daily target, and outreach opener."""
+        all_s = await self.get_all_settings()
+        markets = all_s.get("discovery_target_markets")
+        categories = all_s.get("discovery_target_categories")
+        daily_raw = all_s.get("discovery_daily_target", 40)
+        try:
+            daily_target = int(daily_raw)
+        except Exception:
+            daily_target = 40
+
+        return {
+            "markets": markets if isinstance(markets, list) and markets else DEFAULT_TARGET_MARKETS,
+            "categories": categories if isinstance(categories, list) and categories else DEFAULT_TARGET_CATEGORIES,
+            "dailyTarget": daily_target,
+            "openingTemplate": str(all_s.get("outreach_opening_template") or DEFAULT_OPENING_TEMPLATE),
+            "followupTemplate": str(all_s.get("outreach_followup_template") or DEFAULT_FOLLOWUP_TEMPLATE),
+        }
+
+    async def update_targeting_config(self, dto: TargetingConfigSchema, user_id: str | None = None) -> dict[str, Any]:
+        """Persist configurable target markets, categories, daily target, and outreach templates."""
+        clean_markets = [m.model_dump() for m in dto.markets if m.label.strip()]
+        clean_categories = [c.strip() for c in dto.categories if c and c.strip()]
+
+        updates = [
+            ("discovery_target_markets", clean_markets),
+            ("discovery_target_categories", clean_categories),
+            ("discovery_daily_target", str(dto.dailyTarget)),
+            ("outreach_opening_template", dto.openingTemplate.strip()),
+            ("outreach_followup_template", dto.followupTemplate.strip()),
+        ]
+        for key, val in updates:
+            await self.update_setting(UpdateSettingSchema(key=key, value=val), user_id=user_id)
+
+        return await self.get_targeting_config()

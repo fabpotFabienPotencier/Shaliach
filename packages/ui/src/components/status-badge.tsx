@@ -59,16 +59,37 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
     case CrmStatus.LOST:
       variant = 'destructive';
       break;
+    case CrmStatus.QUALIFIED:
+    case CrmStatus.OUTREACH_ELIGIBLE:
+      variant = 'success';
+      break;
+    case CrmStatus.RESEARCHED:
     case CrmStatus.INTERESTED:
     case CrmStatus.MEETING_REQUESTED:
     case CrmStatus.PROPOSAL_SENT:
+    case CrmStatus.NEGOTIATION:
       variant = 'info';
       break;
     case CrmStatus.CONTACTED:
     case CrmStatus.REPLIED:
+    case CrmStatus.FOLLOW_UP:
       variant = 'purple';
       break;
     case CrmStatus.SUPPRESSED:
+      variant = 'destructive';
+      break;
+
+    // Lead Priority
+    case 'HIGH':
+      variant = 'success';
+      break;
+    case 'MEDIUM':
+      variant = 'info';
+      break;
+    case 'LOW':
+      variant = 'warning';
+      break;
+    case 'NOT_ELIGIBLE':
       variant = 'destructive';
       break;
 

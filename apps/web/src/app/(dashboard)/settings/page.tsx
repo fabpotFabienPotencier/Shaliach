@@ -34,6 +34,8 @@ import {
   Building,
   CheckCircle2,
   X,
+  Globe,
+  Target,
 } from 'lucide-react';
 
 export default function SettingsPage() {
@@ -210,6 +212,74 @@ export default function SettingsPage() {
     },
   });
 
+  // ── Phase 1 Configurable Markets, Categories & Opener ────────
+  const { data: targetingData } = useQuery({
+    queryKey: ['settings-targeting'],
+    queryFn: () => apiFetch('/api/settings/targeting'),
+  });
+
+  const [markets, setMarkets] = useState<any[]>([]);
+  const [categories, setCategories] = useState<string[]>([]);
+  const [dailyTarget, setDailyTarget] = useState(40);
+  const [openingTemplate, setOpeningTemplate] = useState('');
+  const [followupTemplate, setFollowupTemplate] = useState('');
+  const [newMarketCountry, setNewMarketCountry] = useState('Nigeria');
+  const [newMarketCity, setNewMarketCity] = useState('');
+  const [newMarketDistrict, setNewMarketDistrict] = useState('');
+  const [newCategory, setNewCategory] = useState('');
+  const [targetingMsg, setTargetingMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (targetingData) {
+      setMarkets(targetingData.markets || []);
+      setCategories(targetingData.categories || []);
+      setDailyTarget(targetingData.dailyTarget || 40);
+      setOpeningTemplate(targetingData.openingTemplate || '');
+      setFollowupTemplate(targetingData.followupTemplate || '');
+    }
+  }, [targetingData]);
+
+  const saveTargetingMutation = useMutation({
+    mutationFn: (body: any) =>
+      apiFetch('/api/settings/targeting', {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['settings-targeting'] });
+      setTargetingMsg({ type: 'success', text: 'Target markets, categories, and outreach templates saved!' });
+    },
+    onError: (err: any) => {
+      setTargetingMsg({ type: 'error', text: err.message || 'Failed to save targeting settings.' });
+    },
+  });
+
+  const handleAddMarket = () => {
+    if (!newMarketCountry.trim() || !newMarketCity.trim()) return;
+    const label = [newMarketDistrict.trim(), newMarketCity.trim(), newMarketCountry.trim()].filter(Boolean).join(', ');
+    if (markets.some((m) => m.label.toLowerCase() === label.toLowerCase())) return;
+    setMarkets([
+      {
+        country: newMarketCountry.trim(),
+        city: newMarketCity.trim(),
+        district: newMarketDistrict.trim(),
+        label,
+        enabled: true,
+      },
+      ...markets,
+    ]);
+    setNewMarketCity('');
+    setNewMarketDistrict('');
+  };
+
+  const handleAddCategory = () => {
+    const clean = newCategory.trim();
+    if (!clean) return;
+    if (categories.some((c) => c.toLowerCase() === clean.toLowerCase())) return;
+    setCategories([clean, ...categories]);
+    setNewCategory('');
+  };
+
   const handleChangePassword = (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordMsg(null);
@@ -232,6 +302,7 @@ export default function SettingsPage() {
       <Tabs defaultValue="branding">
         <TabsList>
           <TabsTrigger value="branding">Branding &amp; Logo</TabsTrigger>
+          <TabsTrigger value="targeting">Markets &amp; Targeting</TabsTrigger>
           <TabsTrigger value="sender">Sender Profiles</TabsTrigger>
           <TabsTrigger value="ai">Groq AI Parameters</TabsTrigger>
           <TabsTrigger value="security">Account Security</TabsTrigger>
@@ -429,7 +500,187 @@ export default function SettingsPage() {
           </div>
         </TabsContent>
 
-        {/* Tab 2: Sender Profiles */}
+        {/* Tab 2: Markets, Categories & Opener Configuration */}
+        <TabsContent value="targeting" className="space-y-4 pt-4">
+          {targetingMsg && (
+            <div
+              className={`p-3 rounded-lg text-xs flex items-center space-x-2 border ${
+                targetingMsg.type === 'success'
+                  ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-destructive/10 border-destructive/20 text-destructive'
+              }`}
+            >
+              <span>{targetingMsg.text}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Target Locations */}
+            <Card className="shadow-sm">
+              <CardHeader>
+                <CardTitle className="text-base font-bold flex items-center">
+                  <Globe className="h-4 w-4 mr-2 text-primary" />
+                  Target Markets &amp; Commercial Districts
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Add or toggle Nigerian high-value districts and international markets without code changes.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                <div className="grid grid-cols-3 gap-2">
+                  <Input
+                    value={newMarketCountry}
+                    onChange={(e) => setNewMarketCountry(e.target.value)}
+                    placeholder="Country (e.g. Nigeria)"
+                    className="h-8 text-xs"
+                  />
+                  <Input
+                    value={newMarketCity}
+                    onChange={(e) => setNewMarketCity(e.target.value)}
+                    placeholder="City (e.g. Lagos)"
+                    className="h-8 text-xs"
+                  />
+                  <Input
+                    value={newMarketDistrict}
+                    onChange={(e) => setNewMarketDistrict(e.target.value)}
+                    placeholder="District (e.g. Ikoyi)"
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <Button type="button" size="sm" variant="outline" onClick={handleAddMarket} className="text-xs">
+                  <Plus className="h-3.5 w-3.5 mr-1" /> Add Location
+                </Button>
+
+                <div className="max-h-64 overflow-y-auto border rounded-lg divide-y">
+                  {markets.map((m: any, idx: number) => (
+                    <div key={`${m.label}-${idx}`} className="p-2.5 flex items-center justify-between">
+                      <label className="flex items-center space-x-2 cursor-pointer flex-1 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={m.enabled !== false}
+                          onChange={(e) => {
+                            const updated = [...markets];
+                            updated[idx] = { ...updated[idx], enabled: e.target.checked };
+                            setMarkets(updated);
+                          }}
+                          className="h-3.5 w-3.5"
+                        />
+                        <span className="truncate font-medium">{m.label}</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setMarkets(markets.filter((_, i) => i !== idx))}
+                        className="text-muted-foreground hover:text-destructive ml-2"
+                        title="Remove market"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Categories + Daily Target + Curiosity Opener */}
+            <div className="space-y-4">
+              <Card className="shadow-sm">
+                <CardHeader>
+                  <CardTitle className="text-base font-bold flex items-center">
+                    <Target className="h-4 w-4 mr-2 text-primary" />
+                    Business Categories
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Add or remove target industries discovered by autopilot.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3 text-xs">
+                  <div className="flex space-x-2">
+                    <Input
+                      value={newCategory}
+                      onChange={(e) => setNewCategory(e.target.value)}
+                      placeholder="e.g. boutique hotels, solar installers"
+                      className="h-8 text-xs"
+                    />
+                    <Button type="button" size="sm" variant="outline" onClick={handleAddCategory}>
+                      <Plus className="h-3.5 w-3.5 mr-1" /> Add
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto p-2 border rounded-lg">
+                    {categories.map((cat: string, idx: number) => (
+                      <span
+                        key={`${cat}-${idx}`}
+                        className="inline-flex items-center px-2 py-1 rounded-md bg-muted text-foreground text-[11px]"
+                      >
+                        <span>{cat}</span>
+                        <button
+                          type="button"
+                          onClick={() => setCategories(categories.filter((_, i) => i !== idx))}
+                          className="ml-1.5 text-muted-foreground hover:text-destructive"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card className="shadow-sm">
+                <CardHeader>
+                  <CardTitle className="text-base font-bold">Daily Target &amp; Curiosity Opener</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3 text-xs">
+                  <div className="space-y-1">
+                    <label className="font-semibold">Daily Researched Prospects Target (30–50 recommended)</label>
+                    <Input
+                      type="number"
+                      min={10}
+                      max={100}
+                      value={dailyTarget}
+                      onChange={(e) => setDailyTarget(parseInt(e.target.value, 10) || 40)}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-semibold">Opening Message Template (Curiosity First)</label>
+                    <Input
+                      value={openingTemplate}
+                      onChange={(e) => setOpeningTemplate(e.target.value)}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-semibold">Follow-Up Value Hook Template</label>
+                    <Input
+                      value={followupTemplate}
+                      onChange={(e) => setFollowupTemplate(e.target.value)}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={saveTargetingMutation.isPending}
+                    onClick={() =>
+                      saveTargetingMutation.mutate({
+                        markets,
+                        categories,
+                        dailyTarget,
+                        openingTemplate,
+                        followupTemplate,
+                      })
+                    }
+                    className="w-full font-semibold text-xs"
+                  >
+                    {saveTargetingMutation.isPending ? 'Saving Configuration...' : 'Save Targeting & Outreach Config'}
+                  </Button>
+                </CardContent>
+              </Card>
+            </div>
+          </div>
+        </TabsContent>
+
+        {/* Tab 3: Sender Profiles */}
         <TabsContent value="sender" className="space-y-4 pt-4">
           <Card className="shadow-sm">
             <CardHeader className="flex flex-row items-center justify-between pb-2">

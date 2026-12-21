@@ -8,17 +8,26 @@ Requires $0.00, no paid APIs, and no subscriptions.
 
 import asyncio
 from datetime import datetime, timezone
+import json
 import logging
 import os
 import re
+import time
 import urllib.parse
 from typing import Any
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, or_, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models.lead import Lead
+from ..models.setting import Setting
+from ..models.suppression import SuppressionEntry
 from ..enums import ValidationStatus, CrmStatus
+from .lead_research import (
+    DEFAULT_TARGET_CATEGORIES,
+    LeadResearchService,
+    parse_location_parts,
+)
 
 logger = logging.getLogger("shaliach.lead_finder")
 
@@ -127,17 +136,35 @@ IGNORED_DOMAINS = {
 }
 
 EMAIL_REGEX = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
-PHONE_REGEX = re.compile(r"(?:\+?1[-.\s]?)?\(?[2-9]\d{2}\)?[-.\s]?\d{3}[-.\s]?\d{4}")
+PHONE_REGEX = re.compile(
+    r"(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{2,4}\)?[-.\s]?\d{3,4}[-.\s]?\d{3,4})"
+)
 
 
 class LeadFinderService:
     def __init__(self, db: AsyncSession | None = None):
         self.db = db
+        self.researcher = LeadResearchService()
         self.headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.5",
         }
+
+    async def _get_active_categories(self) -> list[str]:
+        """Load configurable target categories from database settings if available."""
+        if not self.db:
+            return DEFAULT_TARGET_CATEGORIES
+        try:
+            stmt = select(Setting).where(Setting.key == "discovery_target_categories")
+            s = (await self.db.execute(stmt)).scalar_one_or_none()
+            if s and s.value:
+                parsed = json.loads(s.value)
+                if isinstance(parsed, list) and parsed:
+                    return [str(x) for x in parsed if str(x).strip()]
+        except Exception:
+            pass
+        return DEFAULT_TARGET_CATEGORIES
 
     async def discover_leads(
         self,
@@ -147,14 +174,21 @@ class LeadFinderService:
         save_to_db: bool = False,
         lead_list_id: str | None = None,
         page: int = 1,
+        keyword: str | None = None,
+        business_name: str | None = None,
     ) -> dict[str, Any]:
-        """Discover business leads and deeply crawl their websites for verified contact info with deep page tracking."""
+        """Discover business leads, deeply inspect websites, and compute explainable 0-100 opportunity scores."""
         niche_clean = niche.strip().lower()
         location_clean = location.strip()
+        loc_parts = parse_location_parts(location_clean)
 
-        logger.info(f"Starting lead discovery for '{niche}' in '{location}' (limit: {limit}, page: {page})")
+        # Build query phrase supporting optional keyword or business-name targeting
+        query_terms = [p for p in [business_name, keyword, niche_clean] if p and p.strip()]
+        search_topic = " ".join(query_terms) if query_terms else niche_clean
 
-        # 1. Gather raw business candidates from multiple free engines
+        logger.info(f"Starting lead discovery for '{search_topic}' in '{location_clean}' (limit: {limit}, page: {page})")
+
+        # 1. Gather raw business candidates from permitted open sources (zero anti-bot bypass)
         candidates: list[dict[str, Any]] = []
 
         # A1. Check if user configured optional Google Places / Serper key (2,500 free queries, $0, no CC)
@@ -167,7 +201,7 @@ class LeadFinderService:
                 pass
 
         if serper_key:
-            serper_candidates = await self._query_serper(niche_clean, location_clean, limit * 2, serper_key, page=page)
+            serper_candidates = await self._query_serper(search_topic, location_clean, limit * 2, serper_key, page=page)
             candidates.extend(serper_candidates)
 
         # A2. Check if user configured optional Brave Search key (2,000 free queries/month, $0, no CC)
@@ -180,17 +214,17 @@ class LeadFinderService:
                 pass
 
         if brave_key and len(candidates) < limit * 2:
-            brave_candidates = await self._query_brave(niche_clean, location_clean, (limit * 2) - len(candidates), brave_key, page=page)
+            brave_candidates = await self._query_brave(search_topic, location_clean, (limit * 2) - len(candidates), brave_key, page=page)
             candidates.extend(brave_candidates)
 
         # B. DuckDuckGo targeted direct search (Decodes uddg + excludes directories)
         if len(candidates) < limit * 2:
-            ddg_candidates = await self._query_duckduckgo(niche_clean, location_clean, (limit * 2) - len(candidates), page=page)
+            ddg_candidates = await self._query_duckduckgo(search_topic, location_clean, (limit * 2) - len(candidates), page=page)
             candidates.extend(ddg_candidates)
 
-        # B2. DuckDuckGo Lite fallback (lower bot protection)
+        # B2. DuckDuckGo Lite fallback
         if len(candidates) < limit * 2:
-            lite_candidates = await self._query_duckduckgo_lite(niche_clean, location_clean, (limit * 2) - len(candidates), page=page)
+            lite_candidates = await self._query_duckduckgo_lite(search_topic, location_clean, (limit * 2) - len(candidates), page=page)
             candidates.extend(lite_candidates)
 
         # C. OpenStreetMap Nominatim + Overpass bounding box
@@ -198,51 +232,103 @@ class LeadFinderService:
             osm_candidates = await self._query_openstreetmap(niche_clean, location_clean, (limit * 2) - len(candidates))
             candidates.extend(osm_candidates)
 
-        # Deduplicate candidates by domain/website
-        seen_domains = set()
-        unique_candidates = []
+        # Deduplicate candidates by domain/website or business name
+        seen_keys: set[str] = set()
+        unique_candidates: list[dict[str, Any]] = []
         for c in candidates:
             domain = self._extract_domain(c.get("website", ""))
-            if domain and domain in seen_domains:
+            biz_key = (c.get("business_name") or "").strip().lower()
+            dedupe_key = f"d:{domain}" if domain else f"b:{biz_key}"
+            if dedupe_key in seen_keys:
                 continue
-            if domain:
-                seen_domains.add(domain)
+            seen_keys.add(dedupe_key)
+            # Ensure parsed location fields populate consistently
+            c["city"] = c.get("city") or loc_parts["city"]
+            c["state"] = c.get("state") or loc_parts["state"]
+            c["country"] = c.get("country") or loc_parts["country"]
+            c["category"] = niche.title()
             unique_candidates.append(c)
 
-        logger.info(f"Discovered {len(unique_candidates)} unique business candidates. Crawling websites for contacts...")
+        logger.info(f"Discovered {len(unique_candidates)} unique business candidates. Researching & scoring...")
 
-        # 2. Deep crawl candidate websites concurrently (max 5 parallel requests)
+        active_categories = await self._get_active_categories()
+        suppressed_emails: set[str] = set()
+        if self.db:
+            try:
+                supp_res = await self.db.execute(select(SuppressionEntry.normalized_email))
+                suppressed_emails = {r[0] for r in supp_res.all() if r[0]}
+            except Exception:
+                pass
+
+        # 2. Deep crawl & research candidate websites concurrently (max 5 parallel requests)
         semaphore = asyncio.Semaphore(5)
-        enriched_leads = []
+        enriched_leads: list[dict[str, Any]] = []
 
-        async def _crawl_single(cand: dict[str, Any]):
+        async def _crawl_and_score_single(cand: dict[str, Any]) -> dict[str, Any]:
             async with semaphore:
                 try:
-                    return await self._crawl_business_website(cand)
+                    crawled = await self._crawl_business_website(cand)
                 except Exception as e:
                     logger.debug(f"Crawl failed for {cand.get('business_name')}: {e}")
-                    return cand
+                    crawled = cand
 
-        tasks = [_crawl_single(cand) for cand in unique_candidates[:limit * 3]]
+                prefetched_html = crawled.pop("_homepage_html", None)
+                prefetched_url = crawled.pop("_homepage_url", None)
+                load_time_ms = crawled.pop("_load_time_ms", 0)
+                status_code = crawled.pop("_http_status", 0)
+
+                email_norm = (crawled.get("email") or "").lower().strip()
+                is_supp = bool(email_norm and email_norm in suppressed_emails)
+
+                assessed = await self.researcher.research_and_score_lead(
+                    lead_data=crawled,
+                    prefetched_html=prefetched_html,
+                    prefetched_url=prefetched_url,
+                    load_time_ms=load_time_ms,
+                    status_code=status_code,
+                    is_suppressed=is_supp,
+                    target_categories=active_categories,
+                )
+                research = assessed["research"]
+                score = assessed["score"]
+
+                if not crawled.get("whatsapp_number") and research.get("extractedWhatsApp"):
+                    crawled["whatsapp_number"] = research["extractedWhatsApp"]
+
+                crawled["lead_score"] = score["totalScore"]
+                crawled["priority"] = score["priority"]
+                crawled["website_status"] = score["websiteStatus"]
+                crawled["research_summary"] = research
+                crawled["score_breakdown"] = score["breakdown"]
+                crawled["primary_opportunity"] = score["primaryOpportunity"]
+                crawled["researched_at"] = datetime.now(timezone.utc)
+                return crawled
+
+        tasks = [_crawl_and_score_single(cand) for cand in unique_candidates[:limit * 3]]
         results = await asyncio.gather(*tasks)
 
-        # Filter only leads that have a verified email address
+        # Keep any lead with at least one verified contact channel (email, phone, WhatsApp, or enquiry form)
         for res in results:
-            if res and res.get("email"):
+            if not res:
+                continue
+            has_form = bool((res.get("research_summary") or {}).get("hasEnquiryForm"))
+            if res.get("email") or res.get("phone") or res.get("whatsapp_number") or has_form:
                 enriched_leads.append(res)
-                if len(enriched_leads) >= limit:
-                    break
 
-        logger.info(f"Successfully scraped & verified {len(enriched_leads)} leads with direct emails")
+        # Rank highest-opportunity prospects first
+        enriched_leads.sort(key=lambda x: x.get("lead_score") or 0, reverse=True)
+        enriched_leads = enriched_leads[:limit]
+
+        logger.info(f"Researched & scored {len(enriched_leads)} contactable prospects.")
 
         saved_count = 0
         if save_to_db and self.db:
-            saved_count = await self._save_leads_to_db(enriched_leads, niche, location, lead_list_id)
+            saved_count = await self._save_leads_to_db(enriched_leads, niche, location_clean, lead_list_id)
 
         return {
             "success": True,
             "niche": niche,
-            "location": location,
+            "location": location_clean,
             "totalFound": len(enriched_leads),
             "savedToDatabase": saved_count,
             "leads": enriched_leads,
@@ -251,6 +337,7 @@ class LeadFinderService:
     async def _query_serper(self, niche: str, location: str, target_count: int, api_key: str, page: int = 1) -> list[dict[str, Any]]:
         """Optional: Query Serper.dev Google Maps Places API with page parameter for continuous lead discovery."""
         results = []
+        loc_parts = parse_location_parts(location)
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(
@@ -262,15 +349,20 @@ class LeadFinderService:
                     data = resp.json()
                     for item in data.get("places", []):
                         website = item.get("website", "")
+                        phone = item.get("phoneNumber")
                         domain = self._extract_domain(website)
-                        if website and domain and not any(ign in domain for ign in IGNORED_DOMAINS):
+                        if domain and any(ign in domain for ign in IGNORED_DOMAINS):
+                            website = ""
+                        if website or phone:
                             results.append({
-                                "business_name": item.get("title") or domain.title(),
+                                "business_name": item.get("title") or (domain.title() if domain else "Business"),
                                 "website": website,
                                 "email": None,
-                                "phone": item.get("phoneNumber"),
-                                "city": location.split(",")[0].strip(),
-                                "state": location.split(",")[1].strip() if "," in location else "",
+                                "phone": phone,
+                                "address": item.get("address"),
+                                "city": loc_parts["city"],
+                                "state": loc_parts["state"],
+                                "country": loc_parts["country"],
                                 "category": niche.title(),
                                 "first_name": None,
                             })
@@ -523,7 +615,12 @@ class LeadFinderService:
 
         found_emails = set()
         found_phones = set()
+        found_whatsapp = candidate.get("whatsapp_number")
         owner_name = None
+        homepage_html = None
+        homepage_url = base_url
+        homepage_load_ms = 0
+        homepage_status = 0
 
         if candidate.get("email"):
             found_emails.add(candidate["email"])
@@ -531,14 +628,22 @@ class LeadFinderService:
             found_phones.add(candidate["phone"])
 
         async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=self.headers, verify=False) as client:
-            for page_url in pages_to_check:
-                if found_emails and len(found_emails) >= 2:
+            for idx, page_url in enumerate(pages_to_check):
+                if idx > 0 and found_emails and len(found_emails) >= 2:
                     break
                 try:
+                    t0 = time.monotonic()
                     resp = await client.get(page_url)
+                    elapsed_ms = int((time.monotonic() - t0) * 1000)
+                    if idx == 0:
+                        homepage_status = resp.status_code
+                        homepage_load_ms = elapsed_ms
+                        homepage_url = str(resp.url)
                     if resp.status_code != 200:
                         continue
                     content = resp.text
+                    if idx == 0:
+                        homepage_html = content[:250000]
 
                     # 1. Extract mailto: links (highest confidence)
                     mailtos = re.findall(r'mailto:([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)', content, re.IGNORECASE)
@@ -552,13 +657,25 @@ class LeadFinderService:
                         if self._is_valid_email(e, domain):
                             found_emails.add(e.lower().strip())
 
-                    # 3. Extract phone numbers if missing
+                    # 3. Extract WhatsApp click-to-chat number if present
+                    if not found_whatsapp:
+                        wa_hits = re.findall(
+                            r'(?:wa\.me/|api\.whatsapp\.com/send\?[^\s"\']*phone=)(\+?\d{7,15})',
+                            content,
+                            re.IGNORECASE,
+                        )
+                        if wa_hits:
+                            found_whatsapp = wa_hits[0]
+
+                    # 4. Extract phone numbers if missing
                     if not found_phones:
                         phones = PHONE_REGEX.findall(content)
                         for p in phones:
-                            found_phones.add(p.strip())
+                            cleaned_p = p.strip()
+                            if len(re.sub(r"\D", "", cleaned_p)) >= 7:
+                                found_phones.add(cleaned_p)
 
-                    # 4. Attempt to detect owner/contact name from About page
+                    # 5. Attempt to detect owner/contact name from About page
                     if not owner_name:
                         name_match = re.search(r'(?:Owner|Founder|President|Principal|Doctor|Dr\.)[:\s]+([A-Z][a-z]+ [A-Z][a-z]+)', content)
                         if name_match:
@@ -586,8 +703,13 @@ class LeadFinderService:
 
         candidate["email"] = best_email
         candidate["phone"] = list(found_phones)[0] if found_phones else candidate.get("phone")
+        candidate["whatsapp_number"] = found_whatsapp
         candidate["first_name"] = first_name
-        candidate["website"] = base_url
+        candidate["website"] = homepage_url or base_url
+        candidate["_homepage_html"] = homepage_html
+        candidate["_homepage_url"] = homepage_url
+        candidate["_load_time_ms"] = homepage_load_ms
+        candidate["_http_status"] = homepage_status
 
         return candidate
 
@@ -624,9 +746,11 @@ class LeadFinderService:
         location: str,
         lead_list_id: str | None = None,
     ) -> int:
-        """Persist verified leads into Shaliach PostgreSQL database without creating duplicates."""
+        """Persist researched & scored leads into PostgreSQL with multi-field deduplication."""
         if not self.db:
             return 0
+
+        loc_parts = parse_location_parts(location)
 
         # Auto-create or resolve a dedicated LeadList for this discovery batch
         if not lead_list_id and leads:
@@ -646,27 +770,73 @@ class LeadFinderService:
         saved = 0
         for item in leads:
             email_addr = item.get("email")
-            if not email_addr:
+            normalized = email_addr.lower().strip() if email_addr else None
+            phone_val = (item.get("phone") or "").strip() or None
+            wa_val = (item.get("whatsapp_number") or "").strip() or None
+            website_val = (item.get("website") or "").strip() or None
+            biz_name_val = (item.get("business_name") or niche.title()).strip()
+            city_val = item.get("city") or loc_parts["city"]
+
+            # Skip only if there is literally no contactable channel
+            has_form = bool((item.get("research_summary") or {}).get("hasEnquiryForm"))
+            if not normalized and not phone_val and not wa_val and not has_form:
                 continue
 
-            normalized = email_addr.lower().strip()
-            stmt = select(Lead).where(Lead.normalized_email == normalized)
-            existing = (await self.db.execute(stmt)).scalar_one_or_none()
+            # Duplicate check across email, website domain, phone, or business_name + city
+            dup_clauses = []
+            if normalized:
+                dup_clauses.append(Lead.normalized_email == normalized)
+            if website_val:
+                domain = self._extract_domain(website_val)
+                if domain:
+                    dup_clauses.append(Lead.website.ilike(f"%{domain}%"))
+            if phone_val:
+                dup_clauses.append(Lead.phone == phone_val)
+            if biz_name_val and city_val:
+                dup_clauses.append(and_(Lead.business_name.ilike(biz_name_val), Lead.city.ilike(city_val)))
+
+            existing = None
+            if dup_clauses:
+                existing = (await self.db.execute(select(Lead).where(or_(*dup_clauses)).limit(1))).scalar_one_or_none()
 
             if not existing:
+                priority = item.get("priority") or "LOW"
+                crm_stage = (
+                    CrmStatus.QUALIFIED.value
+                    if priority in ("HIGH", "MEDIUM")
+                    else CrmStatus.RESEARCHED.value
+                )
+                val_status = (
+                    ValidationStatus.SUPPRESSED.value
+                    if priority == "NOT_ELIGIBLE" and normalized
+                    else ValidationStatus.VALID.value
+                    if normalized
+                    else ValidationStatus.UNKNOWN.value
+                )
+
                 new_lead = Lead(
                     email=email_addr,
                     normalized_email=normalized,
                     first_name=item.get("first_name"),
-                    business_name=item.get("business_name") or niche.title(),
-                    website=item.get("website"),
+                    business_name=biz_name_val,
+                    phone=phone_val,
+                    whatsapp_number=wa_val,
+                    address=item.get("address"),
+                    website=website_val,
                     category=niche.title(),
-                    city=item.get("city") or location.split(",")[0].strip(),
-                    state=item.get("state") or (location.split(",")[1].strip() if "," in location else ""),
-                    country="United States",
+                    city=city_val,
+                    state=item.get("state") or loc_parts["state"],
+                    country=item.get("country") or loc_parts["country"],
                     source="DISCOVERY_ENGINE",
-                    validation_status=ValidationStatus.VALID.value,
-                    crm_status=CrmStatus.IMPORTED.value,
+                    notes=item.get("primary_opportunity"),
+                    lead_score=item.get("lead_score"),
+                    priority=priority,
+                    website_status=item.get("website_status"),
+                    research_summary=item.get("research_summary"),
+                    score_breakdown=item.get("score_breakdown"),
+                    researched_at=item.get("researched_at"),
+                    validation_status=val_status,
+                    crm_status=crm_stage,
                     lead_list_id=lead_list_id,
                 )
                 self.db.add(new_lead)
@@ -674,6 +844,6 @@ class LeadFinderService:
 
         if saved > 0:
             await self.db.commit()
-            logger.info(f"Successfully committed {saved} new leads into the database.")
+            logger.info(f"Successfully committed {saved} researched leads into the database.")
 
         return saved

@@ -1,15 +1,20 @@
 import type { ValidationStatus } from '../enums/validation-status.enum';
 import type { CrmStatus } from '../enums/crm-status.enum';
 
+export type LeadPriority = 'HIGH' | 'MEDIUM' | 'LOW' | 'NOT_ELIGIBLE';
+
 /**
  * Core lead data structure.
  */
 export interface Lead {
   id: string;
   businessName: string | null;
-  email: string;
-  normalizedEmail: string;
+  email: string | null;
+  normalizedEmail: string | null;
   firstName: string | null;
+  phone?: string | null;
+  whatsappNumber?: string | null;
+  address?: string | null;
   website: string | null;
   category: string | null;
   city: string | null;
@@ -17,6 +22,13 @@ export interface Lead {
   country: string | null;
   notes: string | null;
   source: string | null;
+
+  leadScore?: number | null;
+  priority?: LeadPriority | null;
+  websiteStatus?: string | null;
+  researchSummary?: Record<string, any> | null;
+  scoreBreakdown?: Record<string, any> | null;
+  researchedAt?: Date | string | null;
 
   validationStatus: ValidationStatus;
   crmStatus: CrmStatus;

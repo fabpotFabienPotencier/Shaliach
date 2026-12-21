@@ -31,3 +31,19 @@ class UpdateSenderProfileSchema(BaseModel):
 class UpdateSettingSchema(BaseModel):
     key: str = Field(min_length=1)
     value: Any
+
+
+class TargetMarketItem(BaseModel):
+    country: str = Field(min_length=1)
+    city: str = Field(min_length=1)
+    district: str = ""
+    label: str = Field(min_length=2)
+    enabled: bool = True
+
+
+class TargetingConfigSchema(BaseModel):
+    markets: list[TargetMarketItem]
+    categories: list[str]
+    dailyTarget: int = Field(default=40, ge=10, le=100)
+    openingTemplate: str = Field(min_length=5)
+    followupTemplate: str = Field(min_length=5)

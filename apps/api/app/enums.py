@@ -49,34 +49,52 @@ BLOCKED_VALIDATION_STATUSES = [ValidationStatus.INVALID, ValidationStatus.DUPLIC
 
 class CrmStatus(str, Enum):
     IMPORTED = "IMPORTED"
+    RESEARCHED = "RESEARCHED"
+    QUALIFIED = "QUALIFIED"
+    OUTREACH_ELIGIBLE = "OUTREACH_ELIGIBLE"
     VALIDATED = "VALIDATED"
     CONTACTED = "CONTACTED"
     REPLIED = "REPLIED"
     INTERESTED = "INTERESTED"
+    NEGOTIATION = "NEGOTIATION"
     MEETING_REQUESTED = "MEETING_REQUESTED"
     PROPOSAL_SENT = "PROPOSAL_SENT"
     DEPOSIT_PENDING = "DEPOSIT_PENDING"
+    FOLLOW_UP = "FOLLOW_UP"
     WON = "WON"
     LOST = "LOST"
     SUPPRESSED = "SUPPRESSED"
 
 
+class LeadPriority(str, Enum):
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+    NOT_ELIGIBLE = "NOT_ELIGIBLE"
+
+
 ACTIVE_CRM_STATUSES = [
     CrmStatus.CONTACTED, CrmStatus.REPLIED, CrmStatus.INTERESTED,
-    CrmStatus.MEETING_REQUESTED, CrmStatus.PROPOSAL_SENT, CrmStatus.DEPOSIT_PENDING,
+    CrmStatus.NEGOTIATION, CrmStatus.MEETING_REQUESTED, CrmStatus.PROPOSAL_SENT,
+    CrmStatus.DEPOSIT_PENDING, CrmStatus.FOLLOW_UP,
 ]
 
 CLOSED_CRM_STATUSES = [CrmStatus.WON, CrmStatus.LOST, CrmStatus.SUPPRESSED]
 
 CRM_STATUS_LABELS: dict[CrmStatus, str] = {
     CrmStatus.IMPORTED: "Imported",
+    CrmStatus.RESEARCHED: "Researched",
+    CrmStatus.QUALIFIED: "Qualified",
+    CrmStatus.OUTREACH_ELIGIBLE: "Outreach Eligible",
     CrmStatus.VALIDATED: "Validated",
     CrmStatus.CONTACTED: "Contacted",
     CrmStatus.REPLIED: "Replied",
     CrmStatus.INTERESTED: "Interested",
+    CrmStatus.NEGOTIATION: "Negotiation",
     CrmStatus.MEETING_REQUESTED: "Meeting Requested",
     CrmStatus.PROPOSAL_SENT: "Proposal Sent",
     CrmStatus.DEPOSIT_PENDING: "Deposit Pending",
+    CrmStatus.FOLLOW_UP: "Follow-up",
     CrmStatus.WON: "Won",
     CrmStatus.LOST: "Lost",
     CrmStatus.SUPPRESSED: "Suppressed",
