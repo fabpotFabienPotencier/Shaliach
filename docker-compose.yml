@@ -53,6 +53,7 @@ services:
     volumes:
       - ./apps/api/app:/app/app
       - ./scripts:/app/scripts:ro
+      - ./test:/app/test:ro
     ports:
       - '3001:3001'
 

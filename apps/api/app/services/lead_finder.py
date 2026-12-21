@@ -373,8 +373,9 @@ class LeadFinderService:
     async def _query_brave(self, niche: str, location: str, target_count: int, api_key: str, page: int = 1) -> list[dict[str, Any]]:
         """Optional: Query Brave Search API with offset pagination."""
         results = []
-        city = location.split(",")[0].strip()
-        search_query = f'{niche} in {city} contact -site:yelp.com -site:yellowpages.com'
+        loc_parts = parse_location_parts(location)
+        search_loc = loc_parts["city"] or location
+        search_query = f'{niche} in {search_loc} contact -site:yelp.com -site:yellowpages.com'
         offset = max(0, (page - 1) * 20)
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
@@ -394,8 +395,9 @@ class LeadFinderService:
                                 "website": url,
                                 "email": None,
                                 "phone": None,
-                                "city": city,
-                                "state": location.split(",")[1].strip() if "," in location else "",
+                                "city": loc_parts["city"],
+                                "state": loc_parts["state"],
+                                "country": loc_parts["country"],
                                 "category": niche.title(),
                                 "first_name": None,
                             })
@@ -409,8 +411,9 @@ class LeadFinderService:
         100% Free, requires $0.00 and no API key.
         """
         results = []
-        city = location.split(",")[0].strip()
-        search_query = f'{niche} {city} contact -site:yelp.com -site:yellowpages.com -site:angi.com -site:bbb.org -site:facebook.com'
+        loc_parts = parse_location_parts(location)
+        search_loc = loc_parts["city"] or location
+        search_query = f'{niche} {search_loc} contact -site:yelp.com -site:yellowpages.com -site:angi.com -site:bbb.org -site:facebook.com'
         offset = max(0, (page - 1) * 30)
         url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(search_query)}&s={offset}&dc={offset}"
 
@@ -459,8 +462,9 @@ class LeadFinderService:
                             "website": target_url,
                             "email": None,
                             "phone": None,
-                            "city": city,
-                            "state": location.split(",")[1].strip() if "," in location else "",
+                            "city": loc_parts["city"],
+                            "state": loc_parts["state"],
+                            "country": loc_parts["country"],
                             "category": niche.title(),
                             "first_name": None,
                         })
@@ -475,8 +479,9 @@ class LeadFinderService:
     async def _query_duckduckgo_lite(self, niche: str, location: str, target_count: int, page: int = 1) -> list[dict[str, Any]]:
         """Fallback to DuckDuckGo Lite with offset pagination. 100% Free."""
         results = []
-        city = location.split(",")[0].strip()
-        search_query = f'{niche} in {city} contact -site:yelp.com -site:yellowpages.com'
+        loc_parts = parse_location_parts(location)
+        search_loc = loc_parts["city"] or location
+        search_query = f'{niche} in {search_loc} contact -site:yelp.com -site:yellowpages.com'
         offset = max(0, (page - 1) * 30)
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
@@ -501,8 +506,9 @@ class LeadFinderService:
                             "website": target_url,
                             "email": None,
                             "phone": None,
-                            "city": city,
-                            "state": location.split(",")[1].strip() if "," in location else "",
+                            "city": loc_parts["city"],
+                            "state": loc_parts["state"],
+                            "country": loc_parts["country"],
                             "category": niche.title(),
                             "first_name": None,
                         })
