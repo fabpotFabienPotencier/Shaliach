@@ -88,22 +88,44 @@ SOCIAL_OR_DIRECTORY_DOMAINS = {
     "business.site", "wixsite.com", "blogspot.com", "wordpress.com",
 }
 
-BOOKING_MARKERS = (
+BOOKING_PLATFORM_MARKERS = (
     "calendly.com", "acuityscheduling", "opentable.", "resy.com", "fresha.com",
     "setmore.com", "vagaro.com", "booksy.com", "sevenrooms.com", "zocdoc.com",
-    "book now", "book a table", "reserve a table", "make a reservation",
-    "book appointment", "schedule appointment", "schedule a viewing",
+    "simplybook.me",
 )
 
-ORDERING_MARKERS = (
-    "order online", "add to cart", "toasttab.com", "chownow.com", "squareup.com/store",
-    "shopify.com", "cdn.shopify.com", "woocommerce", "paystack", "flutterwave",
-    "chowdeck", "glovoapp", "ubereats", "doordash", "checkout",
+ORDERING_PLATFORM_MARKERS = (
+    "toasttab.com", "chownow.com", "squareup.com/store", "shopify.com",
+    "cdn.shopify.com", "woocommerce", "chowdeck", "glovoapp", "ubereats", "doordash",
 )
 
-PAYMENT_MARKERS = (
+PAYMENT_PLATFORM_MARKERS = (
     "paystack", "flutterwave", "stripe.com", "js.stripe.com", "paypal.com",
-    "squareup.com", "razorpay", "pay online", "make payment",
+    "squareup.com", "razorpay",
+)
+
+INTERACTIVE_ELEMENT_REGEX = re.compile(
+    r"<(?:a|button|form|iframe)\b[^>]*>(?:[\s\S]{0,160}?</(?:a|button)>)?",
+    re.IGNORECASE,
+)
+
+BOOKING_ACTION_REGEX = re.compile(
+    r"(?:book\s+now|book\s+a\s+table|reserve\s+a\s+table|make\s+a\s+reservation|"
+    r"book\s+(?:an?\s+)?appointment|schedule\s+(?:an?\s+)?(?:appointment|viewing)|"
+    r"href=[\"'][^\"']*(?:/book|/reserve|/appointment)[^\"']*[\"'])",
+    re.IGNORECASE,
+)
+
+ORDERING_ACTION_REGEX = re.compile(
+    r"(?:order\s+online|add\s+to\s+cart|checkout|"
+    r"href=[\"'][^\"']*(?:/order|/cart|/checkout)[^\"']*[\"'])",
+    re.IGNORECASE,
+)
+
+PAYMENT_ACTION_REGEX = re.compile(
+    r"(?:pay\s+online|make\s+(?:a\s+)?payment|pay\s+now|"
+    r"href=[\"'][^\"']*(?:/pay|/checkout)[^\"']*[\"'])",
+    re.IGNORECASE,
 )
 
 WA_LINK_REGEX = re.compile(
@@ -153,9 +175,17 @@ def inspect_html_signals(
     has_meta_desc = bool(re.search(r'<meta[^>]+name=["\']description["\']', lower))
     has_h1 = "<h1" in lower
 
-    has_booking = any(marker in lower for marker in BOOKING_MARKERS)
-    has_ordering = any(marker in lower for marker in ORDERING_MARKERS)
-    has_payment = any(marker in lower for marker in PAYMENT_MARKERS)
+    interactive_html = " ".join(INTERACTIVE_ELEMENT_REGEX.findall(html_text or "")).lower()
+
+    has_booking = any(marker in lower for marker in BOOKING_PLATFORM_MARKERS) or bool(
+        BOOKING_ACTION_REGEX.search(interactive_html)
+    )
+    has_ordering = any(marker in lower for marker in ORDERING_PLATFORM_MARKERS) or bool(
+        ORDERING_ACTION_REGEX.search(interactive_html)
+    )
+    has_payment = any(marker in lower for marker in PAYMENT_PLATFORM_MARKERS) or bool(
+        PAYMENT_ACTION_REGEX.search(interactive_html)
+    )
     has_form = "<form" in lower and ("email" in lower or "phone" in lower or "message" in lower or "name" in lower)
 
     wa_matches = WA_LINK_REGEX.findall(html_text or "")

@@ -88,6 +88,10 @@ class TestPhase1DiscoveryAndScoring(unittest.TestCase):
         self.assertEqual(res["loadTimeMs"], 3200)
         self.assertGreaterEqual(len(res["opportunitiesDetected"]), 5)
 
+        button_html = '<html><body><a href="/reserve">Book a Table</a></body></html>'
+        btn_res = inspect_html_signals(button_html, "https://lagosbistro.example", 300, 200)
+        self.assertTrue(btn_res["hasBooking"])
+
     def test_html_audit_detects_modern_features_and_whatsapp(self):
         modern_html = """
         <html>
