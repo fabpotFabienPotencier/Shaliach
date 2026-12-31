@@ -50,7 +50,16 @@ async def init_db() -> None:
     import uuid
     import bcrypt
     from sqlalchemy import select, func, text
-    from .models import User, SenderProfile, Setting
+    from .models import (
+        User,
+        SenderProfile,
+        Setting,
+        WhatsAppMessage,
+        SalesKnowledge,
+        ChannelConsent,
+        FollowUpTask,
+        CallRecord,
+    )
 
     logger = logging.getLogger("shaliach.db")
 
@@ -89,6 +98,13 @@ async def init_db() -> None:
             ("inbound_messages", "attachments", "JSON DEFAULT '[]'::json"),
             ("inbound_messages", "quoted_text", "TEXT"),
             ("email_messages", "attachments", "JSON DEFAULT '[]'::json"),
+            ("conversations", "channel", "VARCHAR NOT NULL DEFAULT 'EMAIL'"),
+            ("conversations", "assigned_to", "VARCHAR NOT NULL DEFAULT 'AI'"),
+            ("conversations", "ai_enabled", "BOOLEAN NOT NULL DEFAULT TRUE"),
+            ("conversations", "ai_paused_reason", "TEXT"),
+            ("conversations", "unread_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("conversations", "wa_window_expires_at", "TIMESTAMPTZ"),
+            ("conversations", "external_thread_id", "VARCHAR"),
         ]
         for tbl, col, col_type in column_migrations:
             try:
@@ -107,6 +123,9 @@ async def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS ix_leads_phone ON leads (phone)",
             "CREATE INDEX IF NOT EXISTS ix_leads_normalized_email ON leads (normalized_email)",
             "CREATE INDEX IF NOT EXISTS ix_leads_website ON leads (website)",
+            "CREATE INDEX IF NOT EXISTS ix_conversations_channel ON conversations (channel)",
+            "CREATE INDEX IF NOT EXISTS ix_conversations_assigned_to ON conversations (assigned_to)",
+            "CREATE INDEX IF NOT EXISTS ix_conversations_external_thread_id ON conversations (external_thread_id)",
         ]
         for stmt_sql in phase1_ddl:
             try:
@@ -221,5 +240,78 @@ async def init_db() -> None:
                     logger.info(f"Seeded {added_settings} Phase 1 targeting defaults.")
         except Exception as e:
             logger.warning(f"Phase 1 default settings seed skipped: {e}")
+
+        # Idempotently seed Phase 2-5 AI Sales Agent, Follow-Up, and SalesKnowledge defaults
+        try:
+            phase2_defaults = {
+                "ai_auto_reply_enabled": "false",
+                "ai_voice_auto_answer": "false",
+                "followup_delay_days": "3",
+                "followup_max_attempts": "3",
+            }
+            async with async_session_factory() as session:
+                added_p2 = 0
+                for k, v in phase2_defaults.items():
+                    exists = (await session.execute(select(Setting).where(Setting.key == k))).scalar_one_or_none()
+                    if not exists:
+                        session.add(Setting(id=str(uuid.uuid4()), key=k, value=v))
+                        added_p2 += 1
+
+                kb_count = (await session.execute(select(func.count(SalesKnowledge.id)))).scalar() or 0
+                if kb_count == 0:
+                    seed_kb = [
+                        SalesKnowledge(
+                            id=str(uuid.uuid4()),
+                            category="COMPANY",
+                            title="FixHubTech — Studio Overview",
+                            content="FixHubTech builds high-converting websites, online booking/ordering portals, and custom web applications for growing businesses globally.",
+                            currency="USD",
+                            requires_manual_approval=False,
+                            is_active=True,
+                        ),
+                        SalesKnowledge(
+                            id=str(uuid.uuid4()),
+                            category="SERVICE",
+                            title="Conversion Website & Booking Portal",
+                            content="Mobile-first business website with fast loading, WhatsApp lead capture, booking or menu inquiry flow, and SEO foundation.",
+                            currency="USD",
+                            standard_price=1500.0,
+                            min_price=1000.0,
+                            max_discount_pct=15.0,
+                            delivery_timeline="2-3 weeks",
+                            requires_manual_approval=False,
+                            is_active=True,
+                        ),
+                        SalesKnowledge(
+                            id=str(uuid.uuid4()),
+                            category="SERVICE",
+                            title="Custom Web App & Dashboard MVP",
+                            content="Full-stack web application, customer portal, or internal operations dashboard tailored to business workflows.",
+                            currency="USD",
+                            standard_price=3500.0,
+                            min_price=2500.0,
+                            max_discount_pct=10.0,
+                            delivery_timeline="4-6 weeks",
+                            requires_manual_approval=True,
+                            is_active=True,
+                        ),
+                        SalesKnowledge(
+                            id=str(uuid.uuid4()),
+                            category="POLICY",
+                            title="Pricing & Escalation Policy",
+                            content="Never promise custom discounts above max_discount_pct or below min_price. Escalate NDA/contract terms, enterprise scopes, or payment requests directly to Joshua Caleb.",
+                            currency="USD",
+                            requires_manual_approval=False,
+                            is_active=True,
+                        ),
+                    ]
+                    session.add_all(seed_kb)
+                    added_p2 += len(seed_kb)
+
+                if added_p2 > 0:
+                    await session.commit()
+                    logger.info(f"Seeded {added_p2} Phase 2-5 settings and SalesKnowledge defaults.")
+        except Exception as e:
+            logger.warning(f"Phase 2-5 default seed skipped: {e}")
     except Exception as exc:
         logger.error(f"init_db caught top-level exception: {exc}")

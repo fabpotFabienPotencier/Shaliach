@@ -56,6 +56,25 @@ class Settings(BaseSettings):
     TELEGRAM_BOT_TOKEN: str = ""
     TELEGRAM_CHAT_ID: str = ""
 
+    # ── Meta WhatsApp Cloud API & Calling ─────────────────────
+    WHATSAPP_PHONE_NUMBER_ID: str = ""
+    WHATSAPP_WABA_ID: str = ""
+    WHATSAPP_BUSINESS_NUMBER: str = ""
+    WHATSAPP_COUNTRY_CODE: str = "NG"
+    WHATSAPP_ACCESS_TOKEN: str = ""
+    WHATSAPP_APP_SECRET: str = ""
+    WHATSAPP_VERIFY_TOKEN: str = "shaliach_whatsapp_verify"
+    WHATSAPP_API_VERSION: str = "v21.0"
+    WHATSAPP_COEXISTENCE_MODE: bool = False
+    WHATSAPP_CALLING_ENABLED: bool = False
+
+    # ── LiveKit WebRTC & Groq Voice Models ────────────────────
+    LIVEKIT_URL: str = ""
+    LIVEKIT_API_KEY: str = ""
+    LIVEKIT_API_SECRET: str = ""
+    GROQ_STT_MODEL: str = "whisper-large-v3-turbo"
+    GROQ_TTS_MODEL: str = "canopylabs/orpheus-v1-english"
+
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 
     @property

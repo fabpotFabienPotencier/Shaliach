@@ -206,3 +206,55 @@ POSITIVE_CLASSIFICATIONS = [
     ReplyClassification.INTERESTED, ReplyClassification.PRICING_REQUEST,
     ReplyClassification.PORTFOLIO_REQUEST, ReplyClassification.MEETING_REQUEST,
 ]
+
+
+class ChannelType(str, Enum):
+    EMAIL = "EMAIL"
+    WHATSAPP = "WHATSAPP"
+    WEB_FORM = "WEB_FORM"
+
+
+class AssigneeType(str, Enum):
+    AI = "AI"
+    HUMAN = "HUMAN"
+
+
+class KnowledgeCategory(str, Enum):
+    COMPANY = "COMPANY"
+    SERVICE = "SERVICE"
+    PRICING = "PRICING"
+    PORTFOLIO = "PORTFOLIO"
+    FAQ = "FAQ"
+    OBJECTION = "OBJECTION"
+    SCRIPT = "SCRIPT"
+    POLICY = "POLICY"
+
+
+class FollowUpStatus(str, Enum):
+    PENDING = "PENDING"
+    SENT = "SENT"
+    CANCELLED_REPLY = "CANCELLED_REPLY"
+    CANCELLED_OPT_OUT = "CANCELLED_OPT_OUT"
+    PAUSED_HUMAN = "PAUSED_HUMAN"
+    FAILED = "FAILED"
+
+
+class CallDirection(str, Enum):
+    INBOUND = "INBOUND"
+    OUTBOUND = "OUTBOUND"
+
+
+class CallStatus(str, Enum):
+    RINGING = "RINGING"
+    PRE_ACCEPTED = "PRE_ACCEPTED"
+    ACTIVE = "ACTIVE"
+    COMPLETED = "COMPLETED"
+    MISSED = "MISSED"
+    REJECTED = "REJECTED"
+    FAILED = "FAILED"
+
+
+class CallHandlerType(str, Enum):
+    AI = "AI"
+    HUMAN = "HUMAN"
+    TRANSFERRED = "TRANSFERRED"
