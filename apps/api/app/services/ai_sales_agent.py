@@ -129,11 +129,9 @@ def detect_escalation_triggers(
         reasons.append("LEGAL_OR_CONTRACT_QUESTION")
     if any(k in lower for k in CUSTOM_PROPOSAL_KEYWORDS):
         reasons.append("CUSTOM_PROPOSAL_NEEDED")
-    if classification == "PRICING_REQUEST":
-        reasons.append("PRICING_REQUEST")
     if guardrail_result and guardrail_result.get("blocked"):
         reasons.append("PRICING_GUARDRAIL_BLOCKED")
-    if confidence < 0.55:
+    if confidence < 0.45:
         reasons.append("LOW_CONFIDENCE")
 
     return {
@@ -282,9 +280,10 @@ class AISalesAgentService:
             "STRICT RULES:\n"
             "1. ONLY state facts, services, pricing, timelines, and policies present in the VERIFIED KNOWLEDGE BASE below.\n"
             "2. NEVER invent completed clients, testimonials, case studies, guarantees, or prices below min_price.\n"
-            "3. If a service is marked REQUIRES MANUAL APPROVAL, or if the prospect asks for custom pricing, legal/contract details, or wants to pay, acknowledge politely and state that Joshua will confirm exact details shortly.\n"
-            "4. When appropriate (such as WhatsApp or voice handoff), be transparent that you are FixHubTech's AI assistant.\n"
-            "5. Output ONLY valid JSON: {\"subject\": str, \"replyText\": str, \"intent\": str, \"confidence\": float, \"proposedStage\": str, \"notes\": str}.\n"
+            "3. When a prospect asks standard pricing questions, share the verified package range and delivery timeline from the VERIFIED KNOWLEDGE BASE concisely, and ask 1 helpful qualifying question about their goals.\n"
+            "4. If a service is marked REQUIRES MANUAL APPROVAL, or if the prospect asks for custom enterprise scope, legal/NDA terms, or wants to pay, politely explain Joshua Caleb will confirm exact details shortly.\n"
+            "5. Read RECENT HISTORY carefully — NEVER repeat greetings or questions you already asked in earlier turns. Sound warm, human, and natural for WhatsApp/chat.\n"
+            "6. Output ONLY valid JSON: {\"subject\": str, \"replyText\": str, \"intent\": str, \"confidence\": float, \"proposedStage\": str, \"notes\": str}.\n"
         )
 
         history_text = json.dumps(thread_history or [], ensure_ascii=False)[-1200:]

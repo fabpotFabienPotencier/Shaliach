@@ -25,7 +25,7 @@ from app.enums import AssigneeType, CallStatus, ChannelType, CrmStatus, FollowUp
 from app.services.ai_sales_agent import detect_escalation_triggers, validate_pricing_guardrails
 from app.services.calling_service import create_livekit_access_token, evaluate_calling_eligibility
 from app.services.follow_up_service import FollowUpService
-from app.services.whatsapp_service import is_within_24h_window, normalize_wa_phone, verify_meta_signature
+from app.services.whatsapp_service import clean_mime_type, is_within_24h_window, normalize_wa_phone, verify_meta_signature
 
 
 class TestAISalesAgentAndGuardrails(unittest.TestCase):
@@ -69,6 +69,14 @@ class TestAISalesAgentAndGuardrails(unittest.TestCase):
 
         esc3 = detect_escalation_triggers("Yes, tell me more about booking tables.", classification="INTERESTED", confidence=0.9)
         self.assertFalse(esc3["needsEscalation"])
+
+        # Standard pricing question should NOT silence the AI when SalesKnowledge can answer it
+        esc4 = detect_escalation_triggers("How much is a website?", classification="PRICING_REQUEST", confidence=0.88)
+        self.assertFalse(esc4["needsEscalation"])
+
+    def test_clean_mime_type_strips_codec_params(self):
+        self.assertEqual(clean_mime_type("audio/ogg;codecs=opus"), "audio/ogg")
+        self.assertEqual(clean_mime_type("audio/webm; codecs=opus"), "audio/webm")
 
 
 class TestWhatsAppAndCallingEligibility(unittest.TestCase):

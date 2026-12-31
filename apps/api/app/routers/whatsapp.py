@@ -1,5 +1,6 @@
 """Meta WhatsApp Cloud API Router (Webhooks, Messaging, Media, Templates, Consents)."""
 
+import asyncio
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,6 +40,12 @@ class UpdateConsentSchema(BaseModel):
     consentStatus: str = Field(pattern="^(GRANTED|REVOKED|NOT_COLLECTED)$")
     optInSource: str = "MANUAL"
     optInNote: str | None = None
+
+
+class StartWhatsAppChatSchema(BaseModel):
+    leadId: str | None = None
+    phoneNumber: str | None = None
+    businessName: str | None = None
 
 
 @router.get("/webhook")
@@ -108,6 +115,7 @@ async def send_media(
     conversationId: str = Form(...),
     mediaType: str = Form(...),
     caption: str = Form(default=""),
+    replyToWaMessageId: str = Form(default=""),
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -123,6 +131,20 @@ async def send_media(
         mime_type=file.content_type or "application/octet-stream",
         caption=caption or None,
         sent_by="HUMAN",
+        reply_to_wa_message_id=replyToWaMessageId or None,
+    )
+
+
+@router.post("/start-chat")
+async def start_whatsapp_chat(
+    dto: StartWhatsAppChatSchema,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await WhatsAppService(db).start_whatsapp_chat(
+        lead_id=dto.leadId,
+        phone_number=dto.phoneNumber,
+        business_name=dto.businessName,
     )
 
 
@@ -171,16 +193,21 @@ async def update_consent(
 @router.get("/media/{media_key:path}")
 async def serve_whatsapp_media(
     media_key: str,
+    request: Request,
     storage: StorageService = Depends(get_storage),
     current_user: User = Depends(get_current_user),
 ):
-    data = storage.download_file(media_key)
+    data = await asyncio.to_thread(storage.download_file, media_key)
     if not data:
         raise HTTPException(status_code=404, detail="Media not found")
     ext = media_key.split(".")[-1].lower()
     mime_map = {
         "ogg": "audio/ogg",
+        "oga": "audio/ogg",
         "opus": "audio/opus",
+        "webm": "audio/webm",
+        "m4a": "audio/mp4",
+        "aac": "audio/aac",
         "mp3": "audio/mpeg",
         "wav": "audio/wav",
         "png": "image/png",
@@ -190,4 +217,32 @@ async def serve_whatsapp_media(
         "mp4": "video/mp4",
         "pdf": "application/pdf",
     }
-    return Response(content=data, media_type=mime_map.get(ext, "application/octet-stream"))
+    media_type = mime_map.get(ext, "application/octet-stream")
+    total_len = len(data)
+    range_header = request.headers.get("range")
+    base_headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=86400",
+    }
+    if range_header and range_header.startswith("bytes="):
+        try:
+            range_spec = range_header.replace("bytes=", "").split(",")[0].strip()
+            start_str, end_str = range_spec.split("-")
+            start = int(start_str) if start_str else 0
+            end = int(end_str) if end_str else total_len - 1
+            start = max(0, min(start, total_len - 1))
+            end = max(start, min(end, total_len - 1))
+            chunk = data[start : end + 1]
+            return Response(
+                content=chunk,
+                status_code=206,
+                media_type=media_type,
+                headers={
+                    **base_headers,
+                    "Content-Range": f"bytes {start}-{end}/{total_len}",
+                    "Content-Length": str(len(chunk)),
+                },
+            )
+        except Exception:
+            pass
+    return Response(content=data, media_type=media_type, headers={**base_headers, "Content-Length": str(total_len)})

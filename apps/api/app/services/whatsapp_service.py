@@ -10,11 +10,14 @@ Supports:
 """
 
 from datetime import datetime, timedelta, timezone
+import asyncio
 import hashlib
 import hmac
 import json
 import logging
+import os
 import re
+import tempfile
 import uuid
 from typing import Any
 import httpx
@@ -59,6 +62,56 @@ def verify_meta_signature(app_secret: str, raw_body: bytes, signature_header: st
         hashlib.sha256,
     ).hexdigest()
     return hmac.compare_digest(expected, signature_header.strip())
+
+
+def clean_mime_type(mime_type: str | None, fallback: str = "application/octet-stream") -> str:
+    """Strip parameters like ';codecs=opus' because Meta Cloud API rejects parameterized MIME types."""
+    if not mime_type:
+        return fallback
+    return mime_type.split(";")[0].strip().lower() or fallback
+
+
+async def convert_audio_to_ogg_opus(file_bytes: bytes, filename: str, mime_type: str) -> tuple[bytes, str, str]:
+    """
+    Transcode browser audio (webm, mp4, wav, m4a, ogg;codecs=opus) into
+    Meta WhatsApp Cloud API-compliant OGG/Opus voice-note format ('audio/ogg').
+    Falls back gracefully if ffmpeg is unavailable.
+    """
+    base_mime = clean_mime_type(mime_type, "audio/ogg")
+    ext_in = (filename.rsplit(".", 1)[-1].lower() if "." in filename else "") or (base_mime.split("/")[-1] or "webm")
+    in_path = None
+    out_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=f".{ext_in}", delete=False) as tf_in:
+            tf_in.write(file_bytes)
+            in_path = tf_in.name
+        out_path = f"{in_path}.ogg"
+
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y", "-i", in_path,
+            "-vn", "-c:a", "libopus", "-b:a", "24k", "-ar", "48000", "-ac", "1",
+            out_path,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(proc.wait(), timeout=20.0)
+        if proc.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+            with open(out_path, "rb") as f_out:
+                ogg_bytes = f_out.read()
+            return ogg_bytes, "voice-note.ogg", "audio/ogg"
+    except FileNotFoundError:
+        logger.warning("ffmpeg not found in container; sending raw audio bytes.")
+    except Exception as e:
+        logger.warning(f"Audio transcode skipped: {e}")
+    finally:
+        for p in (in_path, out_path):
+            if p and os.path.exists(p):
+                try:
+                    os.unlink(p)
+                except Exception:
+                    pass
+
+    return file_bytes, ("voice-note.ogg" if base_mime == "audio/ogg" else filename), base_mime
 
 
 def is_within_24h_window(wa_window_expires_at: datetime | None, now: datetime | None = None) -> bool:
@@ -207,10 +260,10 @@ class WhatsAppService:
             "optInSource": consent.opt_in_source,
         }
 
-    async def _download_and_mirror_media(self, media_id: str, mime_type: str | None) -> tuple[str | None, str | None]:
+    async def _download_and_mirror_media(self, media_id: str, mime_type: str | None) -> tuple[str | None, str | None, bytes | None]:
         """Fetch WhatsApp media URL from Graph API and store binary in Cloudflare R2 / Redis fallback."""
         if not self.settings.WHATSAPP_ACCESS_TOKEN or not media_id:
-            return None, None
+            return None, None, None
         try:
             async with httpx.AsyncClient(timeout=20.0) as client:
                 meta_resp = await client.get(
@@ -218,25 +271,48 @@ class WhatsAppService:
                     headers={"Authorization": f"Bearer {self.settings.WHATSAPP_ACCESS_TOKEN}"},
                 )
                 if meta_resp.status_code != 200:
-                    return None, None
+                    return None, None, None
                 media_url = meta_resp.json().get("url")
                 if not media_url:
-                    return None, None
+                    return None, None, None
                 bin_resp = await client.get(
                     media_url,
                     headers={"Authorization": f"Bearer {self.settings.WHATSAPP_ACCESS_TOKEN}"},
                 )
                 if bin_resp.status_code != 200:
-                    return None, None
+                    return None, None, None
 
-                ext = (mime_type or "application/octet-stream").split("/")[-1].split(";")[0].strip() or "bin"
+                base_mime = clean_mime_type(mime_type)
+                ext = base_mime.split("/")[-1].strip() or "bin"
                 r2_key = f"whatsapp-media/{uuid.uuid4().hex}.{ext}"
-                self.storage.upload_file(r2_key, bin_resp.content, mime_type or "application/octet-stream")
+                await asyncio.to_thread(self.storage.upload_file, r2_key, bin_resp.content, base_mime)
                 api_base = (self.settings.API_URL or "").rstrip("/")
-                return r2_key, f"{api_base}/api/whatsapp/media/{r2_key}"
+                return r2_key, f"{api_base}/api/whatsapp/media/{r2_key}", bin_resp.content
         except Exception as e:
             logger.warning(f"Failed to mirror WhatsApp media {media_id}: {e}")
-            return None, None
+            return None, None, None
+
+    async def _transcribe_inbound_audio(self, audio_bytes: bytes, mime_type: str | None) -> str | None:
+        """Transcribe inbound WhatsApp voice notes using Groq Whisper so AI & operator can read them."""
+        api_key = getattr(self.settings, "GROQ_API_KEY", "")
+        if not api_key or not audio_bytes:
+            return None
+        base_mime = clean_mime_type(mime_type, "audio/ogg")
+        ext = base_mime.split("/")[-1] or "ogg"
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.post(
+                    "https://api.groq.com/openai/v1/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    data={"model": getattr(self.settings, "GROQ_STT_MODEL", "whisper-large-v3-turbo")},
+                    files={"file": (f"voice.{ext}", audio_bytes, base_mime)},
+                )
+                if resp.status_code == 200:
+                    text = (resp.json().get("text") or "").strip()
+                    return text or None
+        except Exception as e:
+            logger.warning(f"Inbound voice note transcription failed: {e}")
+        return None
 
     async def process_whatsapp_webhook(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Idempotently process Meta WhatsApp Cloud API messages, status updates, and calling webhooks."""
@@ -342,23 +418,30 @@ class WhatsAppService:
                     else:
                         text_body = f"[{msg_type}]"
 
-                    r2_key, media_url = (None, None)
+                    r2_key, media_url, raw_media_bytes = (None, None, None)
                     if media_id:
-                        r2_key, media_url = await self._download_and_mirror_media(media_id, media_mime)
+                        r2_key, media_url, raw_media_bytes = await self._download_and_mirror_media(media_id, media_mime)
+
+                    is_voice_note = msg_type == "voice" or (msg_type == "audio" and bool((msg.get("audio") or {}).get("voice")))
+                    transcript_text = None
+                    if is_voice_note and raw_media_bytes:
+                        transcript_text = await self._transcribe_inbound_audio(raw_media_bytes, media_mime)
+                        if transcript_text:
+                            text_body = f"🎙️ \"{transcript_text}\""
 
                     wa_row = WhatsAppMessage(
                         conversation_id=conv.id,
                         lead_id=lead.id,
                         wa_message_id=wa_id,
                         direction="INBOUND",
-                        message_type="voice" if (msg_type == "audio" and (msg.get("audio") or {}).get("voice")) else msg_type,
+                        message_type="voice" if is_voice_note else msg_type,
                         from_number=f"+{sender_num}",
                         to_number=metadata.get("display_phone_number"),
                         text_body=text_body,
                         media_id=media_id,
                         media_r2_key=r2_key,
                         media_url=media_url,
-                        media_mime_type=media_mime,
+                        media_mime_type=clean_mime_type(media_mime) if media_mime else None,
                         media_filename=media_filename,
                         interactive_payload=interactive_payload,
                         status="delivered",
@@ -369,9 +452,21 @@ class WhatsAppService:
                     await self.db.commit()
                     processed_msgs += 1
 
+                    # Broadcast immediately to Inbox UI before AI reply latency
+                    await publish_realtime_event(
+                        "whatsapp.message",
+                        {
+                            "conversationId": conv.id,
+                            "leadId": lead.id,
+                            "messageId": wa_row.id,
+                            "direction": "INBOUND",
+                            "textBody": text_body,
+                        },
+                    )
+
                     # Cancel any queued follow-ups immediately
                     fup = FollowUpService(self.db)
-                    lower_clean = text_body.lower().strip()
+                    lower_clean = (transcript_text or text_body).lower().strip()
 
                     if lower_clean in OPT_OUT_KEYWORDS or "stop messaging" in lower_clean:
                         await self.update_consent(lead.id, "REVOKED", "WHATSAPP_STOP", text_body)
@@ -399,48 +494,100 @@ class WhatsAppService:
 
                         # Run AI Sales Agent if AI is enabled on conversation
                         if conv.ai_enabled and conv.assigned_to == AssigneeType.AI.value:
+                            recent_rows = (
+                                await self.db.execute(
+                                    select(WhatsAppMessage)
+                                    .where(WhatsAppMessage.conversation_id == conv.id)
+                                    .order_by(desc(WhatsAppMessage.created_at))
+                                    .limit(12)
+                                )
+                            ).scalars().all()
+                            thread_history = [
+                                {
+                                    "role": "assistant" if r.direction == "OUTBOUND" else "user",
+                                    "content": r.text_body or f"[{r.message_type}]",
+                                }
+                                for r in reversed(recent_rows)
+                                if r.id != wa_row.id
+                            ]
+
+                            prompt_input = transcript_text or text_body
                             is_conf = any(w in lower_clean for w in CONFIRMATION_REPLY_WORDS) and len(lower_clean) < 40
                             agent = AISalesAgentService(self.db)
                             ai_res = await agent.generate_grounded_reply(
-                                prospect_message=text_body,
+                                prospect_message=prompt_input,
                                 lead=lead,
                                 channel="WHATSAPP",
+                                thread_history=thread_history,
                                 is_confirmation_step=is_conf,
                             )
                             wa_row.classification = ai_res["intent"]
+
+                            auto_row = (
+                                await self.db.execute(select(Setting).where(Setting.key == "ai_auto_reply_enabled"))
+                            ).scalar_one_or_none()
+                            auto_reply_on = bool(auto_row and str(auto_row.value).lower() == "true") and self.get_capabilities()["configured"]
 
                             if ai_res["escalation"]["needsEscalation"]:
                                 conv.assigned_to = AssigneeType.HUMAN.value
                                 conv.ai_enabled = False
                                 conv.ai_paused_reason = ai_res["escalation"]["primaryReason"]
                                 await self.db.commit()
+                                if auto_reply_on and ai_res.get("replyText"):
+                                    await self.send_text_message(conv.id, ai_res["replyText"], sent_by="AI")
                                 await get_telegram_service().notify_escalation(
                                     business_name=lead.business_name or sender_num,
                                     contact=f"+{sender_num}",
                                     channel="WHATSAPP",
                                     reasons=ai_res["escalation"]["reasons"],
-                                    prospect_message=text_body,
+                                    prospect_message=prompt_input,
                                     suggested_reply=ai_res["replyText"],
                                 )
                             else:
-                                # Auto-reply only if global setting ai_auto_reply_enabled is true
-                                auto_row = (
-                                    await self.db.execute(select(Setting).where(Setting.key == "ai_auto_reply_enabled"))
-                                ).scalar_one_or_none()
-                                if auto_row and str(auto_row.value).lower() == "true" and self.get_capabilities()["configured"]:
+                                if auto_reply_on and ai_res.get("replyText"):
                                     await self.send_text_message(conv.id, ai_res["replyText"], sent_by="AI")
                                 else:
                                     await self.db.commit()
 
+                # 4. Coexistence Mobile App Echoes (messages sent from business phone)
+                for echo in value.get("message_echoes", []) + value.get("smb_message_echoes", []):
+                    wa_id = echo.get("id")
+                    if wa_id:
+                        dup = (
+                            await self.db.execute(
+                                select(WhatsAppMessage.id).where(WhatsAppMessage.wa_message_id == wa_id).limit(1)
+                            )
+                        ).scalar_one_or_none()
+                        if dup:
+                            continue
+                    to_num = normalize_wa_phone(echo.get("to"))
+                    if not to_num:
+                        continue
+                    lead = await self._find_or_create_lead_by_wa(to_num, None)
+                    conv = await self._find_or_create_wa_conversation(lead, to_num)
+                    echo_type = echo.get("type", "text")
+                    echo_body = (echo.get("text") or {}).get("body", "") if echo_type == "text" else f"[{echo_type.title()}]"
+                    now_utc = datetime.now(timezone.utc)
+                    conv.last_message_at = now_utc
+                    conv.message_count = (conv.message_count or 0) + 1
+                    echo_row = WhatsAppMessage(
+                        conversation_id=conv.id,
+                        lead_id=lead.id,
+                        wa_message_id=wa_id,
+                        direction="OUTBOUND",
+                        message_type=echo_type,
+                        from_number=self.settings.WHATSAPP_BUSINESS_NUMBER or metadata.get("display_phone_number"),
+                        to_number=f"+{to_num}",
+                        text_body=echo_body,
+                        status="sent",
+                        sent_by="MOBILE_APP",
+                    )
+                    self.db.add(echo_row)
+                    await self.db.commit()
+                    processed_msgs += 1
                     await publish_realtime_event(
                         "whatsapp.message",
-                        {
-                            "conversationId": conv.id,
-                            "leadId": lead.id,
-                            "messageId": wa_row.id,
-                            "direction": "INBOUND",
-                            "textBody": text_body,
-                        },
+                        {"conversationId": conv.id, "messageId": echo_row.id, "direction": "OUTBOUND"},
                     )
 
         return {
@@ -539,6 +686,33 @@ class WhatsAppService:
         await publish_realtime_event("whatsapp.message", {"conversationId": conv.id, "messageId": msg_row.id, "direction": "OUTBOUND"})
         return {"success": True, "messageId": msg_row.id, "waMessageId": wa_msg_id}
 
+    async def start_whatsapp_chat(
+        self,
+        lead_id: str | None = None,
+        phone_number: str | None = None,
+        business_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Locate or create a WhatsApp conversation for an existing lead or phone number."""
+        lead = None
+        if lead_id:
+            lead = (await self.db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
+            if not lead:
+                raise NotFoundError("Lead", lead_id)
+            norm = normalize_wa_phone(lead.whatsapp_number or lead.phone or phone_number)
+            if not norm:
+                raise ValidationError("Selected lead has no WhatsApp/phone number.")
+            if not lead.whatsapp_number:
+                lead.whatsapp_number = f"+{norm}"
+        else:
+            norm = normalize_wa_phone(phone_number)
+            if not norm:
+                raise ValidationError("Enter a valid international WhatsApp number (e.g. +2348012345678).")
+            lead = await self._find_or_create_lead_by_wa(norm, business_name)
+
+        conv = await self._find_or_create_wa_conversation(lead, norm)
+        await self.db.commit()
+        return {"conversationId": conv.id, "leadId": lead.id}
+
     async def send_media_message(
         self,
         conversation_id: str,
@@ -548,8 +722,9 @@ class WhatsAppService:
         mime_type: str,
         caption: str | None = None,
         sent_by: str = "HUMAN",
+        reply_to_wa_message_id: str | None = None,
     ) -> dict[str, Any]:
-        """Upload image/audio/voice-note/document to Meta Cloud API + R2 and send."""
+        """Upload image/audio/voice-note/document to Meta Cloud API + R2 in parallel and send."""
         conv = (await self.db.execute(select(Conversation).where(Conversation.id == conversation_id))).scalar_one_or_none()
         if not conv:
             raise NotFoundError("Conversation", conversation_id)
@@ -560,46 +735,62 @@ class WhatsAppService:
         to_num = await self._ensure_send_allowed(conv, lead, require_window=True)
         meta_type = "audio" if media_type == "voice" else media_type
 
-        # Upload to Meta Media API
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            up_resp = await client.post(
-                f"{self._graph_base()}/{self.settings.WHATSAPP_PHONE_NUMBER_ID}/media",
-                headers={"Authorization": f"Bearer {self.settings.WHATSAPP_ACCESS_TOKEN}"},
-                data={"messaging_product": "whatsapp"},
-                files={"file": (filename, file_bytes, mime_type)},
-            )
-            up_data = up_resp.json() if up_resp.content else {}
-            if up_resp.status_code >= 400 or not up_data.get("id"):
-                err_msg = (up_data.get("error") or {}).get("message") or up_resp.text
-                raise ValidationError(f"Meta Media Upload failed: {err_msg}")
-            media_id = up_data["id"]
+        if media_type == "voice":
+            file_bytes, filename, clean_mime = await convert_audio_to_ogg_opus(file_bytes, filename, mime_type)
+        else:
+            clean_mime = clean_mime_type(mime_type)
 
-            media_body: dict[str, Any] = {"id": media_id}
-            if caption and meta_type in ("image", "video", "document"):
-                media_body["caption"] = caption
-            if meta_type == "document":
-                media_body["filename"] = filename
-            if media_type == "voice":
-                media_body["voice"] = True
+        r2_key = f"whatsapp-media/{uuid.uuid4().hex}-{re.sub(r'[^A-Za-z0-9._-]', '_', filename)}"
+        r2_task = asyncio.create_task(asyncio.to_thread(self.storage.upload_file, r2_key, file_bytes, clean_mime))
 
-            send_resp = await client.post(
-                f"{self._graph_base()}/{self.settings.WHATSAPP_PHONE_NUMBER_ID}/messages",
-                headers=self._auth_headers(),
-                json={
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                up_resp = await client.post(
+                    f"{self._graph_base()}/{self.settings.WHATSAPP_PHONE_NUMBER_ID}/media",
+                    headers={"Authorization": f"Bearer {self.settings.WHATSAPP_ACCESS_TOKEN}"},
+                    data={"messaging_product": "whatsapp"},
+                    files={"file": (filename, file_bytes, clean_mime)},
+                )
+                up_data = up_resp.json() if up_resp.content else {}
+                if up_resp.status_code >= 400 or not up_data.get("id"):
+                    err_msg = (up_data.get("error") or {}).get("message") or up_resp.text
+                    raise ValidationError(f"Meta Media Upload failed: {err_msg}")
+                media_id = up_data["id"]
+
+                media_body: dict[str, Any] = {"id": media_id}
+                if caption and meta_type in ("image", "video", "document"):
+                    media_body["caption"] = caption
+                if meta_type == "document":
+                    media_body["filename"] = filename
+                if media_type == "voice":
+                    media_body["voice"] = True
+
+                send_payload: dict[str, Any] = {
                     "messaging_product": "whatsapp",
                     "recipient_type": "individual",
                     "to": to_num,
                     "type": meta_type,
                     meta_type: media_body,
-                },
-            )
-            send_data = send_resp.json() if send_resp.content else {}
-            if send_resp.status_code >= 400:
-                err_msg = (send_data.get("error") or {}).get("message") or send_resp.text
-                raise ValidationError(f"Meta Media Send failed: {err_msg}")
+                }
+                if reply_to_wa_message_id:
+                    send_payload["context"] = {"message_id": reply_to_wa_message_id}
 
-        r2_key = f"whatsapp-media/{uuid.uuid4().hex}-{filename}"
-        self.storage.upload_file(r2_key, file_bytes, mime_type)
+                send_resp = await client.post(
+                    f"{self._graph_base()}/{self.settings.WHATSAPP_PHONE_NUMBER_ID}/messages",
+                    headers=self._auth_headers(),
+                    json=send_payload,
+                )
+                send_data = send_resp.json() if send_resp.content else {}
+                if send_resp.status_code >= 400:
+                    err_msg = (send_data.get("error") or {}).get("message") or send_resp.text
+                    raise ValidationError(f"Meta Media Send failed: {err_msg}")
+
+            await r2_task
+        except Exception:
+            if not r2_task.done():
+                r2_task.cancel()
+            raise
+
         api_base = (self.settings.API_URL or "").rstrip("/")
         wa_msg_id = ((send_data.get("messages") or [{}])[0]).get("id")
 
@@ -611,20 +802,23 @@ class WhatsAppService:
             message_type=media_type,
             from_number=self.settings.WHATSAPP_BUSINESS_NUMBER or self.settings.WHATSAPP_PHONE_NUMBER_ID,
             to_number=f"+{to_num}",
-            text_body=caption or f"[{media_type.title()}: {filename}]",
+            text_body=caption or ("" if media_type in ("image", "voice") else f"[{media_type.title()}: {filename}]"),
             media_id=media_id,
             media_r2_key=r2_key,
             media_url=f"{api_base}/api/whatsapp/media/{r2_key}",
-            media_mime_type=mime_type,
+            media_mime_type=clean_mime,
             media_filename=filename,
             status="sent",
             sent_by=sent_by,
+            reply_to_wa_message_id=reply_to_wa_message_id,
         )
         self.db.add(row)
         conv.last_message_at = datetime.now(timezone.utc)
         conv.message_count = (conv.message_count or 0) + 1
+        conv.unread_count = 0
         await self.db.commit()
 
+        await publish_realtime_event("whatsapp.message", {"conversationId": conv.id, "messageId": row.id, "direction": "OUTBOUND"})
         return {"success": True, "messageId": row.id, "waMessageId": wa_msg_id, "mediaUrl": row.media_url}
 
     async def send_template_message(

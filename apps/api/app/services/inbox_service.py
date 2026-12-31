@@ -242,6 +242,7 @@ class InboxService:
                 "status": wm.status,
                 "errorMessage": wm.error_message,
                 "sentBy": wm.sent_by,
+                "replyToWaMessageId": wm.reply_to_wa_message_id,
                 "classification": wm.classification,
                 "createdAt": wm.created_at.isoformat() if wm.created_at else None,
             }
