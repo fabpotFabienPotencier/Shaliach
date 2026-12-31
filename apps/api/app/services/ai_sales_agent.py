@@ -246,20 +246,31 @@ class AISalesAgentService:
         kb_entries = await self.list_knowledge(active_only=True)
 
         if isinstance(lead, dict):
-            biz_name = lead.get("businessName") or lead.get("business_name") or "your business"
+            biz_name = lead.get("businessName") or lead.get("business_name") or ""
             first_name = lead.get("firstName") or lead.get("first_name") or ""
-            category = lead.get("category") or "business"
+            category = lead.get("category") or ""
+            source = lead.get("source") or ""
             research = lead.get("researchSummary") or lead.get("research_summary") or {}
         elif lead is not None:
-            biz_name = lead.business_name or "your business"
+            biz_name = lead.business_name or ""
             first_name = lead.first_name or ""
-            category = lead.category or "business"
+            category = lead.category or ""
+            source = getattr(lead, "source", None) or ""
             research = lead.research_summary or {}
         else:
-            biz_name, first_name, category, research = "your business", "", "business", {}
+            biz_name, first_name, category, source, research = "", "", "", "", {}
 
+        # Avoid awkwardly treating a personal WhatsApp profile name ("Joshua") as a company name
+        is_personal_wa_name = (
+            not biz_name
+            or biz_name.startswith("WhatsApp +")
+            or (first_name and biz_name.strip().lower() == first_name.strip().lower())
+            or (source == "WHATSAPP_INBOUND" and len(biz_name.split()) <= 2 and not category)
+        )
+        prospect_label = first_name or biz_name or "there"
+        business_context = "your business" if is_personal_wa_name else biz_name
         opps = research.get("opportunitiesDetected") or []
-        opp_hint = opps[0] if opps else "capturing more direct online customers and bookings"
+        opp_hint = opps[0] if opps else "turning visitors into paying customers and direct bookings"
 
         kb_block = "\n".join(
             [
@@ -276,30 +287,40 @@ class AISalesAgentService:
         )
 
         system_prompt = (
-            "You are Shaliach, the FixHubTech AI Sales Assistant working with founder Joshua Caleb.\n"
-            "STRICT RULES:\n"
-            "1. ONLY state facts, services, pricing, timelines, and policies present in the VERIFIED KNOWLEDGE BASE below.\n"
-            "2. NEVER invent completed clients, testimonials, case studies, guarantees, or prices below min_price.\n"
-            "3. When a prospect asks standard pricing questions, share the verified package range and delivery timeline from the VERIFIED KNOWLEDGE BASE concisely, and ask 1 helpful qualifying question about their goals.\n"
-            "4. If a service is marked REQUIRES MANUAL APPROVAL, or if the prospect asks for custom enterprise scope, legal/NDA terms, or wants to pay, politely explain Joshua Caleb will confirm exact details shortly.\n"
-            "5. Read RECENT HISTORY carefully — NEVER repeat greetings or questions you already asked in earlier turns. Sound warm, human, and natural for WhatsApp/chat.\n"
+            "You are Shaliach, a sharp, consultative human-sounding AI sales advisor for FixHubTech (fixhubtech.com), founded by Joshua Caleb.\n"
+            "HOW TO SELL WELL:\n"
+            "1. Sound like a real, friendly, confident salesperson chatting on WhatsApp — concise (2-4 short sentences), natural, and helpful. Never sound robotic or repeat corporate templates.\n"
+            "2. Directly respond to what the prospect JUST said:\n"
+            "   - If they say 'Hi' / 'Hello', greet them warmly by name (if known) and ask what kind of business or project they're working on.\n"
+            "   - If they say 'I need help' or 'Let me know', acknowledge immediately and ask 1 crisp discovery question (e.g., are they looking for a business website, booking/ordering portal, web app/dashboard, or fixing an existing site?).\n"
+            "   - If they ask pricing, give the exact verified package range & timeline from VERIFIED KNOWLEDGE BASE, explain the value briefly, and ask about their scope.\n"
+            "3. ONLY state facts, services, pricing, timelines, and policies present in VERIFIED KNOWLEDGE BASE. NEVER invent fake clients or prices below min_price.\n"
+            "4. If a prospect asks for custom enterprise scope, legal/NDA terms, Joshua personally, or wants to pay, acknowledge warmly and tell them Joshua Caleb will confirm exact details shortly.\n"
+            "5. Read RECENT HISTORY carefully — NEVER repeat an earlier greeting or question you already sent. Never refer to a person's personal name as if it were a business ('businesses like Joshua').\n"
             "6. Output ONLY valid JSON: {\"subject\": str, \"replyText\": str, \"intent\": str, \"confidence\": float, \"proposedStage\": str, \"notes\": str}.\n"
         )
 
-        history_text = json.dumps(thread_history or [], ensure_ascii=False)[-1200:]
+        history_lines = []
+        for h in (thread_history or [])[-10:]:
+            speaker = "SHALIACH" if h.get("role") == "assistant" else "PROSPECT"
+            history_lines.append(f"{speaker}: {h.get('content', '')}")
+        history_text = "\n".join(history_lines)[-1800:]
+
         user_prompt = (
             f"CHANNEL: {channel}\n"
-            f"PROSPECT: {first_name or biz_name} ({biz_name}, Category: {category})\n"
+            f"PROSPECT FIRST NAME: {prospect_label}\n"
+            f"BUSINESS NAME: {biz_name or 'Unknown (inbound WhatsApp contact)'}\n"
+            f"INDUSTRY/CATEGORY: {category or 'Not specified yet'}\n"
             f"RESEARCHED DIGITAL GAPS: {json.dumps(opps[:4])}\n"
             f"CONFIRMATION STEP: {is_confirmation_step}\n\n"
-            f"VERIFIED KNOWLEDGE BASE:\n{kb_block or 'FixHubTech builds conversion-focused websites and booking portals.'}\n\n"
-            f"RECENT HISTORY:\n{history_text}\n\n"
+            f"VERIFIED KNOWLEDGE BASE:\n{kb_block or 'FixHubTech builds conversion-focused websites, booking portals, and custom web apps.'}\n\n"
+            f"RECENT HISTORY:\n{history_text or '(Start of conversation)'}\n\n"
             f"LATEST PROSPECT MESSAGE:\n{prospect_message}\n\n"
             + (
                 f"NOTE: Prospect confirmed ownership. Transition naturally with: "
-                f"\"Nice! I came across {biz_name} and noticed {opp_hint.lower()}. Would you be open to a quick idea?\""
+                f"\"Nice! I came across {business_context} and noticed {opp_hint.lower()}. Would you be open to a quick idea?\""
                 if is_confirmation_step
-                else "Respond concisely (under 75 words for WhatsApp, under 100 words for Email), helpful, commercial, and accurate."
+                else "Write a natural, helpful salesperson response tailored specifically to their latest message."
             )
         )
 
@@ -308,47 +329,81 @@ class AISalesAgentService:
         result_json: dict[str, Any] = {}
 
         if api_key:
-            try:
-                async with httpx.AsyncClient(timeout=25.0) as client:
-                    resp = await client.post(
-                        "https://api.groq.com/openai/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                        json={
-                            "model": getattr(settings, "GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b",
+            candidates = [
+                getattr(settings, "GROQ_MODEL", "") or "openai/gpt-oss-120b",
+                getattr(settings, "GROQ_FALLBACK_MODEL", "") or "openai/gpt-oss-20b",
+                "openai/gpt-oss-20b",
+                "qwen/qwen3.8-27b",
+            ]
+            models_to_try: list[str] = []
+            for m in candidates:
+                if m and m not in models_to_try:
+                    models_to_try.append(m)
+
+            async with httpx.AsyncClient(timeout=25.0) as client:
+                for model in models_to_try:
+                    try:
+                        payload: dict[str, Any] = {
+                            "model": model,
                             "messages": [
                                 {"role": "system", "content": system_prompt},
                                 {"role": "user", "content": user_prompt},
                             ],
-                            "temperature": 0.35,
-                            "max_tokens": 550,
+                            "temperature": 0.45,
+                            "max_tokens": 1200,
                             "response_format": {"type": "json_object"},
-                        },
-                    )
-                    if resp.status_code == 200:
-                        raw = resp.json()["choices"][0]["message"]["content"]
-                        result_json = json.loads(raw)
-            except Exception as e:
-                logger.warning(f"Groq AI Sales Agent fallback triggered: {e}")
+                        }
+                        resp = await client.post(
+                            "https://api.groq.com/openai/v1/chat/completions",
+                            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                            json=payload,
+                        )
+                        if resp.status_code in (429, 400, 404, 503):
+                            logger.warning(f"Groq sales agent model {model} returned HTTP {resp.status_code}: {resp.text[:250]}")
+                            continue
+                        if resp.status_code == 200:
+                            raw = (resp.json()["choices"][0]["message"].get("content") or "").strip()
+                            if not raw:
+                                logger.warning(f"Groq sales agent model {model} returned empty content")
+                                continue
+                            # Strip markdown fences if present
+                            fence = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", raw)
+                            cleaned_raw = fence.group(1).strip() if fence else raw
+                            parsed = json.loads(cleaned_raw)
+                            if parsed.get("replyText"):
+                                result_json = parsed
+                                break
+                    except Exception as e:
+                        logger.warning(f"Groq sales agent error on {model}: {e}")
 
         if not result_json.get("replyText"):
+            low = (prospect_message or "").lower().strip()
             if is_confirmation_step:
                 reply_text = (
-                    f"Nice! I came across {biz_name} and noticed {opp_hint.lower()}. "
+                    f"Nice! I came across {business_context} and noticed {opp_hint.lower()}. "
                     f"Would you be open to a quick idea?"
+                )
+            elif any(w in low for w in ("help", "need", "support", "issue", "problem")):
+                reply_text = (
+                    f"Of course, {prospect_label} — happy to help! Are you looking to build a new website/web app, "
+                    f"redesign an existing one, or set up online bookings/automation for your business?"
+                )
+            elif any(w in low for w in ("hi", "hello", "hey", "morning", "afternoon", "evening")):
+                reply_text = (
+                    f"Hey {prospect_label}! Welcome to FixHubTech. What are you currently working on or looking to build so I can point you in the right direction?"
                 )
             else:
                 reply_text = (
-                    f"Thanks for getting back to us! At FixHubTech, I'm Shaliach (Joshua's AI assistant). "
-                    f"We help businesses like {biz_name} capture more direct bookings and customers online. "
-                    f"Could you share what outcome matters most for {biz_name} right now so Joshua can confirm the best scope?"
+                    f"Got it, {prospect_label}! Could you share a bit more about your business and what you're hoping to get built or improved? "
+                    f"I can walk you through options, timelines, and pricing right away."
                 )
             result_json = {
-                "subject": f"Re: {biz_name}",
+                "subject": f"Re: {business_context}",
                 "replyText": reply_text,
                 "intent": "INTERESTED",
                 "confidence": 0.8,
                 "proposedStage": "INTERESTED",
-                "notes": "Fallback grounded response",
+                "notes": "Contextual fallback response",
             }
 
         reply_text = str(result_json.get("replyText") or "").strip()
