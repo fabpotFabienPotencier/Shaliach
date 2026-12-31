@@ -492,6 +492,13 @@ class WhatsAppService:
                         await self.update_consent(lead.id, "GRANTED", "USER_INITIATED_CHAT", "Customer messaged on WhatsApp")
                         await fup.cancel_pending_for_lead(lead.id, FollowUpStatus.CANCELLED_REPLY.value, "Prospect replied on WhatsApp")
 
+                        # Capture email address if shared by prospect in WhatsApp chat
+                        email_match = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", prompt_input_raw := (transcript_text or text_body))
+                        if email_match and not lead.email:
+                            shared_email = email_match.group(0).strip()
+                            lead.email = shared_email
+                            lead.normalized_email = shared_email.lower()
+
                         # Run AI Sales Agent if AI is enabled on conversation
                         if conv.ai_enabled and conv.assigned_to == AssigneeType.AI.value:
                             recent_rows = (
@@ -511,8 +518,15 @@ class WhatsAppService:
                                 if r.id != wa_row.id
                             ]
 
-                            prompt_input = transcript_text or text_body
-                            is_conf = any(w in lower_clean for w in CONFIRMATION_REPLY_WORDS) and len(lower_clean) < 40
+                            prompt_input = prompt_input_raw
+                            prev_outbound = next((h["content"].lower() for h in reversed(thread_history) if h["role"] == "assistant"), "")
+                            asked_ownership = any(k in prev_outbound for k in ("are you the owner", "right person", "curious", "speaking with"))
+                            is_conf = (
+                                len(thread_history) <= 2
+                                and asked_ownership
+                                and any(w in lower_clean for w in CONFIRMATION_REPLY_WORDS)
+                                and len(lower_clean) < 40
+                            )
                             agent = AISalesAgentService(self.db)
                             ai_res = await agent.generate_grounded_reply(
                                 prospect_message=prompt_input,
@@ -522,6 +536,12 @@ class WhatsAppService:
                                 is_confirmation_step=is_conf,
                             )
                             wa_row.classification = ai_res["intent"]
+
+                            # Advance CRM stage sensibly when AI detects commercial progression
+                            proposed = str(ai_res.get("proposedStage") or "").upper()
+                            if proposed in (CrmStatus.INTERESTED.value, CrmStatus.QUALIFIED.value, CrmStatus.NEGOTIATION.value, CrmStatus.MEETING_REQUESTED.value):
+                                if lead.crm_status not in (CrmStatus.WON.value, CrmStatus.LOST.value, CrmStatus.PROPOSAL_SENT.value):
+                                    lead.crm_status = proposed
 
                             auto_row = (
                                 await self.db.execute(select(Setting).where(Setting.key == "ai_auto_reply_enabled"))

@@ -74,6 +74,11 @@ class TestAISalesAgentAndGuardrails(unittest.TestCase):
         esc4 = detect_escalation_triggers("How much is a website?", classification="PRICING_REQUEST", confidence=0.88)
         self.assertFalse(esc4["needsEscalation"])
 
+        # Asking how to make payments MUST escalate to Joshua
+        esc5 = detect_escalation_triggers("I don't know but how do I make payments", classification="PRICING_REQUEST", confidence=0.9)
+        self.assertTrue(esc5["needsEscalation"])
+        self.assertIn("READY_TO_PAY", esc5["reasons"])
+
     def test_clean_mime_type_strips_codec_params(self):
         self.assertEqual(clean_mime_type("audio/ogg;codecs=opus"), "audio/ogg")
         self.assertEqual(clean_mime_type("audio/webm; codecs=opus"), "audio/webm")

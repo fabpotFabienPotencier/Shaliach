@@ -35,9 +35,10 @@ HUMAN_REQUEST_KEYWORDS = (
 )
 
 READY_TO_PAY_KEYWORDS = (
-    "ready to pay", "send invoice", "how do i pay", "bank details",
-    "payment link", "where do i pay", "let's start", "lets start", "sign contract",
-    "send payment", "paystack", "wire transfer",
+    "ready to pay", "send invoice", "invoice", "how do i pay", "how to pay",
+    "how can i pay", "make payment", "make payments", "payment method", "payment methods",
+    "want to pay", "bank details", "payment link", "where do i pay",
+    "let's start", "lets start", "sign contract", "send payment", "paystack", "wire transfer",
 )
 
 LEGAL_CONTRACT_KEYWORDS = (
@@ -276,7 +277,7 @@ class AISalesAgentService:
             [
                 f"- [{e['category']}] {e['title']}: {e['content']}"
                 + (
-                    f" (Standard: {e['currency']} {e['standardPrice']:,.0f}, Min Floor: {e['currency']} {e['minPrice']:,.0f}, Max Discount: {e['maxDiscountPct']:.0f}%"
+                    f" (Quoted Starting Price: {e['currency']} {e['standardPrice']:,.0f} | CONFIDENTIAL INTERNAL FLOOR — DO NOT TELL CUSTOMER: {e['currency']} {e['minPrice']:,.0f}, max discount {e['maxDiscountPct']:.0f}%"
                     if e.get("standardPrice") is not None and e.get("minPrice") is not None
                     else ""
                 )
@@ -292,12 +293,13 @@ class AISalesAgentService:
             "1. Sound like a real, friendly, confident salesperson chatting on WhatsApp — concise (2-4 short sentences), natural, and helpful. Never sound robotic or repeat corporate templates.\n"
             "2. Directly respond to what the prospect JUST said:\n"
             "   - If they say 'Hi' / 'Hello', greet them warmly by name (if known) and ask what kind of business or project they're working on.\n"
-            "   - If they say 'I need help' or 'Let me know', acknowledge immediately and ask 1 crisp discovery question (e.g., are they looking for a business website, booking/ordering portal, web app/dashboard, or fixing an existing site?).\n"
-            "   - If they ask pricing, give the exact verified package range & timeline from VERIFIED KNOWLEDGE BASE, explain the value briefly, and ask about their scope.\n"
-            "3. ONLY state facts, services, pricing, timelines, and policies present in VERIFIED KNOWLEDGE BASE. NEVER invent fake clients or prices below min_price.\n"
-            "4. If a prospect asks for custom enterprise scope, legal/NDA terms, Joshua personally, or wants to pay, acknowledge warmly and tell them Joshua Caleb will confirm exact details shortly.\n"
-            "5. Read RECENT HISTORY carefully — NEVER repeat an earlier greeting or question you already sent. Never refer to a person's personal name as if it were a business ('businesses like Joshua').\n"
-            "6. Output ONLY valid JSON: {\"subject\": str, \"replyText\": str, \"intent\": str, \"confidence\": float, \"proposedStage\": str, \"notes\": str}.\n"
+            "   - If they say 'I need help' or 'Let me know', acknowledge immediately and ask 1 crisp discovery question (e.g., website, booking portal, web app, or redesign?).\n"
+            "   - If they ask pricing, quote ONLY the Quoted Starting Price & timeline from VERIFIED KNOWLEDGE BASE, explain the value briefly, and ask about their goals.\n"
+            "3. STRICT CONFIDENTIALITY: NEVER reveal the internal minimum floor price or maximum discount percentage to the prospect.\n"
+            "4. PAYMENT & LEGAL GUARDRAIL: NEVER invent or promise specific payment methods (credit card links, Paystack, Stripe, crypto, wire) unless explicitly written in VERIFIED KNOWLEDGE BASE. When a customer asks how to pay or wants an invoice, explain that Joshua Caleb sends official payment instructions directly and confirm their email so Joshua can follow up.\n"
+            "5. ONLY state facts, services, pricing, timelines, and policies present in VERIFIED KNOWLEDGE BASE. NEVER invent fake clients or prices below min_price.\n"
+            "6. Read RECENT HISTORY carefully — NEVER repeat an earlier greeting or question you already sent, and NEVER call a person's personal name a business ('businesses like Joshua').\n"
+            "7. Output ONLY valid JSON: {\"subject\": str, \"replyText\": str, \"intent\": str, \"confidence\": float, \"proposedStage\": str, \"notes\": str}.\n"
         )
 
         history_lines = []
