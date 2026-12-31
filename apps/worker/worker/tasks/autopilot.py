@@ -408,8 +408,22 @@ async def auto_drip_outreach(ctx: dict) -> dict:
 
         # Enqueue actual delivery via ARQ
         from app.queue import get_queue
+        from app.services.follow_up_service import FollowUpService
         queue = await get_queue()
         await queue.enqueue_job("send_email", email_message_id=email_msg.id)
+
+        # Schedule intelligent follow-up attempt #1 (auto-cancelled if prospect replies, opts out, or human takes over)
+        fup_svc = FollowUpService(db)
+        await fup_svc.schedule_follow_up(
+            lead_id=lead.id,
+            channel="EMAIL",
+            attempt_number=1,
+            subject_hint=f"Re: {subject}",
+            message_preview=runtime_cfg["followup_template"].format(
+                business_name=biz_name,
+                opportunity_hint="a conversion opportunity",
+            ),
+        )
 
         # Increment daily counter
         await redis.incr(f"outreach:daily_sent:{today_key}")
@@ -417,6 +431,138 @@ async def auto_drip_outreach(ctx: dict) -> dict:
 
         logger.info(f"Autopilot sent outreach to {lead.email} ({biz_name})")
         return {"status": "sent", "email": lead.email, "business": biz_name}
+
+
+async def process_due_follow_ups(ctx: dict) -> dict:
+    """Cron task: Execute due follow_up_tasks after checking suppression, reply, and human-takeover guards."""
+    from app.enums import FollowUpStatus
+    from app.models.follow_up import FollowUpTask
+    from app.services.follow_up_service import FollowUpService
+
+    now_utc = datetime.now(timezone.utc)
+    processed = 0
+    skipped = 0
+
+    async with async_session_factory() as db:
+        fup = FollowUpService(db)
+        rules = await fup.get_rules()
+        due_rows = (
+            await db.execute(
+                select(FollowUpTask)
+                .where(
+                    and_(
+                        FollowUpTask.status == FollowUpStatus.PENDING.value,
+                        FollowUpTask.scheduled_at <= now_utc,
+                    )
+                )
+                .order_by(FollowUpTask.scheduled_at.asc())
+                .limit(5)
+            )
+        ).scalars().all()
+
+        for task in due_rows:
+            eligible, cancel_status, reason = await fup.check_task_eligibility(task)
+            if not eligible:
+                task.status = cancel_status or FollowUpStatus.FAILED.value
+                task.outcome = reason
+                await db.commit()
+                skipped += 1
+                continue
+
+            lead = (await db.execute(select(Lead).where(Lead.id == task.lead_id))).scalar_one_or_none()
+            if not lead or not lead.email:
+                task.status = FollowUpStatus.FAILED.value
+                task.outcome = "Missing destination email"
+                await db.commit()
+                skipped += 1
+                continue
+
+            biz_name = lead.business_name or "there"
+            research = lead.research_summary or {}
+            opps = research.get("opportunitiesDetected") or []
+            opp_hint = opps[0].lower() if opps else "a digital opportunity to convert more direct customers"
+            body_text = task.message_preview or (
+                f"Hi {lead.first_name or 'there'},\n\n"
+                f"Nice! I came across {biz_name} and noticed {opp_hint}. Would you be open to a quick idea?\n\n"
+                f"Best,\nJoshua Caleb\nFixHubTech"
+            )
+
+            email_msg = EmailMessage(
+                lead_id=lead.id,
+                from_email="outreach@fixhubtech.com",
+                from_name="Joshua Caleb",
+                reply_to_email="outreach@fixhubtech.com",
+                to_email=lead.email,
+                subject=task.subject_hint or f"Re: Quick question about {biz_name}",
+                text_body=body_text,
+                html_body=f"<p>{body_text.replace(chr(10), '<br/>')}</p>",
+                status=EmailStatus.APPROVED.value,
+                is_follow_up=True,
+                idempotency_key=secrets.token_hex(16),
+            )
+            db.add(email_msg)
+            lead.last_contacted_at = now_utc
+            lead.crm_status = CrmStatus.FOLLOW_UP.value
+            task.status = FollowUpStatus.SENT.value
+            task.sent_at = now_utc
+            task.outcome = f"Follow-up #{task.attempt_number} dispatched"
+            await db.commit()
+
+            from app.queue import get_queue
+            queue = await get_queue()
+            await queue.enqueue_job("send_email", email_message_id=email_msg.id)
+            processed += 1
+
+            # Schedule next attempt if below max_attempts
+            if task.attempt_number < rules["maxAttempts"]:
+                await fup.schedule_follow_up(
+                    lead_id=lead.id,
+                    conversation_id=task.conversation_id,
+                    channel=task.channel,
+                    attempt_number=task.attempt_number + 1,
+                    delay_days=rules["delayDays"],
+                    subject_hint=task.subject_hint,
+                )
+
+    return {"processed": processed, "skipped": skipped}
+
+
+async def send_daily_lead_report(ctx: dict) -> dict:
+    """Cron task: Dispatch daily Shaliach discovery & pipeline digest to Telegram."""
+    now_utc = datetime.now(timezone.utc)
+    today_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+    async with async_session_factory() as db:
+        total_leads = (await db.execute(select(func.count(Lead.id)))).scalar() or 0
+        new_today = (
+            await db.execute(select(func.count(Lead.id)).where(Lead.created_at >= today_start))
+        ).scalar() or 0
+        sent_today = (
+            await db.execute(select(func.count(EmailMessage.id)).where(EmailMessage.created_at >= today_start))
+        ).scalar() or 0
+        replies_today = (
+            await db.execute(select(func.count(InboundMessage.id)).where(InboundMessage.received_at >= today_start))
+        ).scalar() or 0
+        interested_count = (
+            await db.execute(
+                select(func.count(Lead.id)).where(
+                    Lead.crm_status.in_([
+                        CrmStatus.INTERESTED.value,
+                        CrmStatus.NEGOTIATION.value,
+                        CrmStatus.PROPOSAL_SENT.value,
+                        CrmStatus.MEETING_REQUESTED.value,
+                    ])
+                )
+            )
+        ).scalar() or 0
+
+    await get_telegram_service().notify_daily_digest(
+        total_leads=total_leads,
+        new_leads_today=new_today,
+        sent_today=sent_today,
+        replies_today=replies_today,
+        interested_count=interested_count,
+    )
+    return {"sent": True, "totalLeads": total_leads, "newToday": new_today}
 
 
 

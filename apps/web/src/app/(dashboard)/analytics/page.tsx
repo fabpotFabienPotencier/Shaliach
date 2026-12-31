@@ -15,19 +15,19 @@ import {
   TableHead,
   TableBody,
   TableCell,
-  StatusBadge,
   LoadingState,
-  ErrorState,
   formatCurrency,
-  formatDate,
 } from '@shaliach/ui';
 import {
   BarChart3,
   MailCheck,
   TrendingUp,
-  AlertTriangle,
   MapPin,
   Building,
+  Globe,
+  MessageSquare,
+  Users,
+  DollarSign,
 } from 'lucide-react';
 
 export default function AnalyticsPage() {
@@ -42,57 +42,118 @@ export default function AnalyticsPage() {
   });
 
   if (isPerfLoading || isBreakdownsLoading) {
-    return <LoadingState message="Aggregating performance analytics..." />;
+    return <LoadingState message="Aggregating multi-channel analytics..." />;
   }
+
+  const t = performance?.totals || {};
+  const r = performance?.rates || {};
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center">
           <BarChart3 className="h-6 w-6 mr-2 text-primary" />
-          Outreach Analytics &amp; Conversion Intelligence
+          Sales &amp; Conversion Analytics
         </h1>
         <p className="text-xs text-muted-foreground mt-0.5">
-          Deliverability metrics, prospect response rates, geographic insights, and campaign ROI.
+          Full funnel tracking across discovery, website research, outreach channels, and confirmed revenue.
         </p>
       </div>
 
-      {/* KPI Cards */}
+      {/* Funnel & Revenue KPI Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          title="Delivery Rate"
-          value={`${performance?.rates?.deliveryRate || 0}%`}
-          description={`${performance?.totals?.delivered || 0} / ${performance?.totals?.sent || 0} delivered`}
+          title="Discovered / Researched"
+          value={`${t.discovered || 0} / ${t.researched || 0}`}
+          description={`${t.qualified || 0} qualified high/medium prospects`}
+          icon={Users}
+        />
+        <StatCard
+          title="Delivery & Reply Rate"
+          value={`${r.deliveryRate || 0}% / ${r.replyRate || 0}%`}
+          description={`${t.delivered || 0} delivered · ${t.replied || 0} replies`}
           icon={MailCheck}
         />
         <StatCard
-          title="Reply Rate"
-          value={`${performance?.rates?.replyRate || 0}%`}
-          description={`${performance?.totals?.replied || 0} prospect responses`}
+          title="Deals Won & Conversion"
+          value={`${t.dealsWon || 0} (${r.conversionRate || 0}%)`}
+          description={`${t.interested || 0} interested · ${t.proposalsSent || 0} proposals sent`}
           icon={TrendingUp}
         />
         <StatCard
-          title="Bounce Rate"
-          value={`${performance?.rates?.bounceRate || 0}%`}
-          description={`${performance?.totals?.bounced || 0} total bounces`}
-          icon={AlertTriangle}
-        />
-        <StatCard
-          title="Total Revenue"
-          value={formatCurrency(performance?.totals?.revenue || 0)}
-          description="Closed project earnings"
+          title="Recorded Revenue"
+          value={formatCurrency(t.revenue || 0)}
+          description={`Estimated Pipeline: ${formatCurrency(t.estimatedOpportunityValue || 0)}`}
+          icon={DollarSign}
         />
       </div>
 
       {/* Breakdown Grids */}
       <div className="grid gap-6 md:grid-cols-2">
+        {/* Performance by Channel */}
+        <Card className="shadow-sm">
+          <CardHeader>
+            <CardTitle className="text-base font-bold flex items-center">
+              <MessageSquare className="h-4 w-4 mr-2 text-primary" />
+              Performance by Channel
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Channel</TableHead>
+                  <TableHead className="text-right">Attempts / Calls</TableHead>
+                  <TableHead className="text-right">Replies / Completed</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(breakdowns?.channels || []).map((ch: any, i: number) => (
+                  <TableRow key={i}>
+                    <TableCell className="font-medium text-xs">{ch.channel}</TableCell>
+                    <TableCell className="text-right text-xs font-mono">{ch.attempts}</TableCell>
+                    <TableCell className="text-right text-xs font-mono">{ch.responses}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+
+        {/* Performance by Country */}
+        <Card className="shadow-sm">
+          <CardHeader>
+            <CardTitle className="text-base font-bold flex items-center">
+              <Globe className="h-4 w-4 mr-2 text-primary" />
+              Performance by Country
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Country</TableHead>
+                  <TableHead className="text-right">Prospects</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(breakdowns?.countries || []).map((c: any, i: number) => (
+                  <TableRow key={i}>
+                    <TableCell className="font-medium text-xs">{c.country}</TableCell>
+                    <TableCell className="text-right text-xs font-mono">{c.count}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+
         {/* Industry Category Breakdown */}
         <Card className="shadow-sm">
           <CardHeader>
             <CardTitle className="text-base font-bold flex items-center">
               <Building className="h-4 w-4 mr-2 text-primary" />
-              Top Industry Categories
+              Performance by Business Category
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -104,7 +165,7 @@ export default function AnalyticsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {breakdowns?.categories?.map((c: any, i: number) => (
+                {(breakdowns?.categories || []).map((c: any, i: number) => (
                   <TableRow key={i}>
                     <TableCell className="font-medium text-xs">{c.category}</TableCell>
                     <TableCell className="text-right text-xs font-mono">{c.count}</TableCell>
@@ -120,19 +181,19 @@ export default function AnalyticsPage() {
           <CardHeader>
             <CardTitle className="text-base font-bold flex items-center">
               <MapPin className="h-4 w-4 mr-2 text-primary" />
-              Top Geographic Locations
+              Performance by City
             </CardTitle>
           </CardHeader>
           <CardContent>
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Location</TableHead>
+                  <TableHead>City</TableHead>
                   <TableHead className="text-right">Lead Count</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {breakdowns?.cities?.map((c: any, i: number) => (
+                {(breakdowns?.cities || []).map((c: any, i: number) => (
                   <TableRow key={i}>
                     <TableCell className="font-medium text-xs">{c.location}</TableCell>
                     <TableCell className="text-right text-xs font-mono">{c.count}</TableCell>

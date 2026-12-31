@@ -194,6 +194,62 @@ class TelegramService:
         )
         return await self.send_message(msg)
 
+    async def notify_escalation(
+        self,
+        business_name: str,
+        contact: str,
+        channel: str,
+        reasons: list[str],
+        prospect_message: str,
+        suggested_reply: str | None = None,
+    ) -> bool:
+        """Alert Joshua immediately on pricing/proposal requests, ready-to-pay leads, or AI escalations."""
+        esc_biz = html.escape(business_name or "Prospect")
+        esc_contact = html.escape(contact or "")
+        esc_reasons = html.escape(", ".join(reasons or ["MANUAL_REVIEW"]))
+        esc_msg = html.escape((prospect_message or "")[:400])
+        app_url = get_settings().APP_URL
+
+        msg = (
+            f"🚨 <b>HUMAN ESCALATION REQUIRED ({html.escape(channel)})</b>\n\n"
+            f"🏢 <b>Business:</b> {esc_biz}\n"
+            f"👤 <b>Contact:</b> <code>{esc_contact}</code>\n"
+            f"⚠️ <b>Trigger:</b> <code>{esc_reasons}</code>\n\n"
+            f"💬 <b>Prospect Message:</b>\n<i>\"{esc_msg}\"</i>\n"
+        )
+        if suggested_reply:
+            msg += f"\n🤖 <b>Draft Ready:</b>\n<i>\"{html.escape(suggested_reply[:250])}\"</i>\n"
+        msg += f"\n👉 <a href=\"{app_url}/inbox\">Take Over in Shaliach Inbox</a>"
+        return await self.send_message(msg)
+
+    async def notify_call_event(
+        self,
+        event_title: str,
+        business_name: str,
+        phone_number: str,
+        status: str,
+        notes: str | None = None,
+    ) -> bool:
+        """Alert Joshua on incoming WhatsApp calls, missed calls, or completed call summaries."""
+        app_url = get_settings().APP_URL
+        msg = (
+            f"📞 <b>{html.escape(event_title)}</b>\n\n"
+            f"🏢 <b>Business:</b> {html.escape(business_name or 'Caller')}\n"
+            f"📱 <b>Number:</b> <code>{html.escape(phone_number or '')}</code>\n"
+            f"🏷️ <b>Status:</b> <code>{html.escape(status)}</code>\n"
+        )
+        if notes:
+            msg += f"📝 <b>Notes:</b> {html.escape(notes[:300])}\n"
+        msg += f"\n👉 <a href=\"{app_url}/calls\">Open Calls Console</a>"
+        return await self.send_message(msg)
+
+    async def notify_integration_failure(self, integration: str, error_detail: str) -> bool:
+        msg = (
+            f"❌ <b>INTEGRATION ALERT: {html.escape(integration)}</b>\n\n"
+            f"<code>{html.escape(error_detail[:500])}</code>"
+        )
+        return await self.send_message(msg)
+
 
 _telegram_service: TelegramService | None = None
 

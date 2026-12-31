@@ -280,6 +280,30 @@ export default function SettingsPage() {
     setNewCategory('');
   };
 
+  const { data: waCapabilities } = useQuery({
+    queryKey: ['whatsapp-capabilities'],
+    queryFn: () => apiFetch('/api/whatsapp/capabilities'),
+  });
+
+  const { data: callEligibility } = useQuery({
+    queryKey: ['calling-eligibility'],
+    queryFn: () => apiFetch('/api/calls/eligibility'),
+  });
+
+  const { data: sysSettings } = useQuery({
+    queryKey: ['system-settings'],
+    queryFn: () => apiFetch('/api/settings/system'),
+  });
+
+  const toggleSystemSettingMutation = useMutation({
+    mutationFn: ({ key, value }: { key: string; value: string }) =>
+      apiFetch('/api/settings/system', {
+        method: 'POST',
+        body: JSON.stringify({ key, value }),
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['system-settings'] }),
+  });
+
   const handleChangePassword = (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordMsg(null);
@@ -303,6 +327,7 @@ export default function SettingsPage() {
         <TabsList>
           <TabsTrigger value="branding">Branding &amp; Logo</TabsTrigger>
           <TabsTrigger value="targeting">Markets &amp; Targeting</TabsTrigger>
+          <TabsTrigger value="integrations">WhatsApp &amp; Calling</TabsTrigger>
           <TabsTrigger value="sender">Sender Profiles</TabsTrigger>
           <TabsTrigger value="ai">Groq AI Parameters</TabsTrigger>
           <TabsTrigger value="security">Account Security</TabsTrigger>
@@ -790,6 +815,95 @@ export default function SettingsPage() {
         </TabsContent>
 
         {/* Tab 4: Security & Password */}
+        <TabsContent value="integrations" className="space-y-4 pt-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs">
+            <Card className="shadow-sm">
+              <CardHeader>
+                <CardTitle className="text-base font-bold">Meta WhatsApp Cloud API Status</CardTitle>
+                <CardDescription className="text-xs">
+                  Credentials remain encrypted in backend environment variables (never exposed in browser).
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                <div className="flex justify-between border-b pb-1.5">
+                  <span className="text-muted-foreground">Cloud API Credentials</span>
+                  <Badge variant={waCapabilities?.configured ? 'success' : 'secondary'}>
+                    {waCapabilities?.configured ? 'Configured' : 'Pending Env Keys'}
+                  </Badge>
+                </div>
+                <div className="flex justify-between border-b pb-1.5">
+                  <span className="text-muted-foreground">Coexistence Mode</span>
+                  <Badge variant={waCapabilities?.coexistenceMode ? 'warning' : 'success'}>
+                    {waCapabilities?.coexistenceMode ? 'ON (Calls Blocked on API)' : 'OFF (Dedicated Cloud API)'}
+                  </Badge>
+                </div>
+                <div className="flex justify-between border-b pb-1.5">
+                  <span className="text-muted-foreground">Inbound / Outbound Calling</span>
+                  <span className="font-mono">
+                    In: {callEligibility?.inboundSupported ? 'YES' : 'NO'} · Out: {callEligibility?.outboundSupported ? 'YES' : 'BLOCKED'}
+                  </span>
+                </div>
+                <div className="space-y-1 pt-1">
+                  <span className="font-semibold">Meta Webhook URL</span>
+                  <Input
+                    value="https://api.shaliach.fixhubtech.com/api/whatsapp/webhook"
+                    readOnly
+                    className="h-8 text-[11px] font-mono"
+                  />
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card className="shadow-sm">
+              <CardHeader>
+                <CardTitle className="text-base font-bold">Autonomous AI Controls</CardTitle>
+                <CardDescription className="text-xs">
+                  Toggle autonomous WhatsApp text replies and AI voice call answering.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <label className="flex items-center justify-between p-3 rounded-lg border cursor-pointer">
+                  <div>
+                    <div className="font-semibold">AI Auto-Reply on WhatsApp</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Automatically sends grounded replies when no escalation trigger fires.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={String(sysSettings?.ai_auto_reply_enabled) === 'true'}
+                    onChange={(e) =>
+                      toggleSystemSettingMutation.mutate({
+                        key: 'ai_auto_reply_enabled',
+                        value: e.target.checked ? 'true' : 'false',
+                      })
+                    }
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-3 rounded-lg border cursor-pointer">
+                  <div>
+                    <div className="font-semibold">AI Voice Auto-Answer</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Route eligible incoming WhatsApp calls to AI Voice Agent first.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={String(sysSettings?.ai_voice_auto_answer) === 'true'}
+                    onChange={(e) =>
+                      toggleSystemSettingMutation.mutate({
+                        key: 'ai_voice_auto_answer',
+                        value: e.target.checked ? 'true' : 'false',
+                      })
+                    }
+                  />
+                </label>
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
         <TabsContent value="security" className="space-y-4 pt-4">
           <Card className="shadow-sm max-w-lg">
             <CardHeader>

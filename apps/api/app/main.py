@@ -28,6 +28,10 @@ from .routers.dashboard import router as dashboard_router
 from .routers.analytics import router as analytics_router
 from .routers.approval import router as approval_router
 from .routers.webhooks import router as webhooks_router
+from .routers.whatsapp import router as whatsapp_router
+from .routers.calling import router as calling_router
+from .routers.sales_agent import router as sales_agent_router
+from .routers.realtime import router as realtime_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -114,6 +118,10 @@ app.include_router(dashboard_router)
 app.include_router(analytics_router)
 app.include_router(approval_router)
 app.include_router(webhooks_router)
+app.include_router(whatsapp_router)
+app.include_router(calling_router)
+app.include_router(sales_agent_router)
+app.include_router(realtime_router)
 
 
 if __name__ == "__main__":

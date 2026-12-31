@@ -25,13 +25,18 @@ class CrmService:
     async def get_pipeline_summary(self) -> dict:
         stages = [
             CrmStatus.IMPORTED.value,
+            CrmStatus.RESEARCHED.value,
+            CrmStatus.QUALIFIED.value,
+            CrmStatus.OUTREACH_ELIGIBLE.value,
             CrmStatus.VALIDATED.value,
             CrmStatus.CONTACTED.value,
             CrmStatus.REPLIED.value,
             CrmStatus.INTERESTED.value,
+            CrmStatus.NEGOTIATION.value,
             CrmStatus.MEETING_REQUESTED.value,
             CrmStatus.PROPOSAL_SENT.value,
             CrmStatus.DEPOSIT_PENDING.value,
+            CrmStatus.FOLLOW_UP.value,
             CrmStatus.WON.value,
             CrmStatus.LOST.value,
             CrmStatus.SUPPRESSED.value,

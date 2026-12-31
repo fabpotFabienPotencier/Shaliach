@@ -1,6 +1,7 @@
 """Inbox router."""
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import get_db
@@ -13,6 +14,12 @@ from ..services.inbox_service import InboxService
 router = APIRouter(prefix="/api/inbox", tags=["Inbox"])
 
 
+class AssignmentSchema(BaseModel):
+    assignedTo: str = Field(pattern="^(AI|HUMAN)$")
+    aiEnabled: bool
+    reason: str | None = None
+
+
 def get_inbox_service(db: AsyncSession = Depends(get_db)) -> InboxService:
     audit = AuditService(db)
     return InboxService(db, audit)
@@ -20,12 +27,30 @@ def get_inbox_service(db: AsyncSession = Depends(get_db)) -> InboxService:
 
 @router.get("")
 async def list_conversations(
-    limit: int = Query(default=30, ge=1, le=100),
+    limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    view: str = Query(default="ALL"),
+    channel: str = Query(default="ALL"),
     service: InboxService = Depends(get_inbox_service),
     current_user: User = Depends(get_current_user),
 ):
-    return await service.list_conversations(limit, offset)
+    return await service.list_conversations(limit, offset, view=view, channel=channel)
+
+
+@router.put("/{conversation_id}/assignment")
+async def set_assignment(
+    conversation_id: str,
+    dto: AssignmentSchema,
+    service: InboxService = Depends(get_inbox_service),
+    current_user: User = Depends(get_current_user),
+):
+    return await service.set_assignment(
+        conversation_id,
+        assigned_to=dto.assignedTo,
+        ai_enabled=dto.aiEnabled,
+        reason=dto.reason,
+        user_id=current_user.id,
+    )
 
 
 @router.post("/compose")

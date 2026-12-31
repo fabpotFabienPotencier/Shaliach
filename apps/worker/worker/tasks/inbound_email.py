@@ -13,7 +13,10 @@ from app.database import async_session_factory
 from app.models.lead import Lead
 from app.models.conversation import Conversation, InboundMessage
 from app.models.suppression import SuppressionEntry
-from app.enums import ReplyClassification, ValidationStatus, CrmStatus
+from app.enums import AssigneeType, FollowUpStatus, ReplyClassification, ValidationStatus, CrmStatus
+from app.services.ai_sales_agent import AISalesAgentService
+from app.services.follow_up_service import FollowUpService
+from app.services.realtime_hub import publish_realtime_event
 from ..ai_provider import GroqAiProvider
 
 logger = logging.getLogger("shaliach.worker.inbound")
@@ -102,21 +105,47 @@ async def process_inbound_reply(
             lead.validation_status = ValidationStatus.SUPPRESSED.value
             lead.crm_status = CrmStatus.SUPPRESSED.value
 
-        # 5. Generate AI draft reply
+        # 5. Grounded FixHubTech AI Sales Agent Reply + Guardrails + Follow-Up Cancellation
+        fup_svc = FollowUpService(db)
+        lead.last_reply_at = datetime.now(timezone.utc)
+        if classification in (ReplyClassification.UNSUBSCRIBE.value, ReplyClassification.COMPLAINT.value):
+            await fup_svc.cancel_pending_for_lead(
+                lead.id,
+                cancel_status=FollowUpStatus.CANCELLED_OPT_OUT.value,
+                outcome=f"Opt-out/complaint on email ({classification})",
+            )
+        else:
+            await fup_svc.cancel_pending_for_lead(
+                lead.id,
+                cancel_status=FollowUpStatus.CANCELLED_REPLY.value,
+                outcome="Prospect replied via email",
+            )
+
         reply_res = {}
+        escalation_info = {"needsEscalation": False, "reasons": []}
         try:
             att_note = f"\n[Prospect attached {len(attachments)} file(s): {', '.join(a.get('filename', 'file') for a in attachments)}]" if attachments else ""
             thread_history = [
                 {"sender": recipient_email, "body": f"{body}{att_note}", "sentAt": datetime.now(timezone.utc).isoformat()}
             ]
-            reply_res = await ai.draft_reply(
-                lead_name=lead.first_name or lead.business_name,
-                classification=classification,
-                body=f"{body}{att_note}",
+            sales_agent = AISalesAgentService(db)
+            grounded = await sales_agent.generate_grounded_reply(
+                prospect_message=f"{body}{att_note}",
+                lead=lead,
+                channel="EMAIL",
                 thread_history=thread_history,
             )
+            reply_res = {
+                "subject": grounded.get("subject") or f"Re: {subject}",
+                "textBody": grounded.get("replyText") or "",
+            }
+            escalation_info = grounded.get("escalation") or escalation_info
+            if escalation_info.get("needsEscalation") and conversation:
+                conversation.assigned_to = AssigneeType.HUMAN.value
+                conversation.ai_enabled = False
+                conversation.ai_paused_reason = escalation_info.get("primaryReason")
         except Exception as e:
-            logger.warning(f"Reply draft failed ({e}), using default template")
+            logger.warning(f"Grounded sales agent fallback ({e}), using template")
             reply_res = {
                 "textBody": f"Hi {lead.first_name or ''},\n\nThanks for reaching out! What does your schedule look like for a brief conversation this week?\n\nBest,\nJoshua Caleb",
             }
@@ -162,20 +191,39 @@ async def process_inbound_reply(
 
         await db.commit()
 
-        # 8. Dispatch Instant Alert to Telegram
+        # 8. Dispatch Instant Alert to Telegram & Real-time SSE
         try:
+            await publish_realtime_event(
+                "email.inbound",
+                {
+                    "conversationId": conversation.id if conversation else None,
+                    "leadId": lead.id,
+                    "classification": classification,
+                    "escalation": escalation_info,
+                },
+            )
             from app.services.telegram_service import get_telegram_service
             tg = get_telegram_service()
-            await tg.notify_inbound_reply(
-                business_name=lead.business_name,
-                from_name=from_name or lead.first_name,
-                from_email=recipient_email,
-                subject=subject,
-                body=body,
-                classification=classification,
-                conversation_id=conversation.id if conversation else None,
-                ai_draft_reply=reply_res.get("textBody"),
-            )
+            if escalation_info.get("needsEscalation"):
+                await tg.notify_escalation(
+                    business_name=lead.business_name or recipient_email,
+                    contact=recipient_email,
+                    channel="EMAIL",
+                    reasons=escalation_info.get("reasons", []),
+                    prospect_message=body,
+                    suggested_reply=reply_res.get("textBody"),
+                )
+            else:
+                await tg.notify_inbound_reply(
+                    business_name=lead.business_name,
+                    from_name=from_name or lead.first_name,
+                    from_email=recipient_email,
+                    subject=subject,
+                    body=body,
+                    classification=classification,
+                    conversation_id=conversation.id if conversation else None,
+                    ai_draft_reply=reply_res.get("textBody"),
+                )
         except Exception as tg_err:
             logger.warning(f"Could not dispatch Telegram alert for inbound reply: {tg_err}")
 

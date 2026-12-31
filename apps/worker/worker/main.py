@@ -21,7 +21,13 @@ from .tasks.email_send import send_email, send_reply
 from .tasks.webhook import process_resend_event
 from .tasks.inbound_email import process_inbound_reply
 from .tasks.analytics import process_analytics
-from .tasks.autopilot import auto_discover_leads, auto_drip_outreach, telegram_bot_listener_loop
+from .tasks.autopilot import (
+    auto_discover_leads,
+    auto_drip_outreach,
+    process_due_follow_ups,
+    send_daily_lead_report,
+    telegram_bot_listener_loop,
+)
 from .tasks.social_collab import auto_discover_social_leads, auto_drip_social_outreach
 
 
@@ -177,6 +183,8 @@ class WorkerSettings:
         process_analytics,
         auto_discover_leads,
         auto_drip_outreach,
+        process_due_follow_ups,
+        send_daily_lead_report,
         auto_discover_social_leads,
         auto_drip_social_outreach,
     ]
@@ -184,6 +192,8 @@ class WorkerSettings:
         cron(process_analytics, minute={0, 15, 30, 45}),
         cron(auto_discover_leads, minute={12, 42}),
         cron(auto_drip_outreach, minute={5, 15, 25, 35, 45, 55}),
+        cron(process_due_follow_ups, minute={8, 38}),
+        cron(send_daily_lead_report, hour=19, minute=0),
         cron(auto_discover_social_leads, minute={22, 52}),
         cron(auto_drip_social_outreach, minute={18, 38, 58}),
     ]

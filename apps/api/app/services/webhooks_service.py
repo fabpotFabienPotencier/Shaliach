@@ -15,9 +15,10 @@ from ..config import get_settings
 from ..models.webhook import WebhookEvent
 from ..models.lead import Lead
 from ..models.conversation import Conversation, InboundMessage
-from ..enums import ValidationStatus, CrmStatus
+from ..enums import FollowUpStatus, ValidationStatus, CrmStatus
 from ..errors import ValidationError, ErrorCode
 from ..queue import get_queue
+from .follow_up_service import FollowUpService
 
 logger = logging.getLogger("shaliach.webhooks")
 
@@ -179,10 +180,18 @@ class WebhooksService:
             await self.db.flush()
         else:
             lead.crm_status = CrmStatus.REPLIED.value
+            lead.last_reply_at = datetime.now(timezone.utc)
             if from_name and not lead.first_name:
                 lead.first_name = clean_first
             if clean_biz and (not lead.business_name or lead.business_name in consumer_domains):
                 lead.business_name = clean_biz
+
+        # Cancel any scheduled follow-ups immediately upon prospect reply
+        await FollowUpService(self.db).cancel_pending_for_lead(
+            lead.id,
+            cancel_status=FollowUpStatus.CANCELLED_REPLY.value,
+            outcome="Prospect replied via inbound email webhook",
+        )
 
         # 2. Locate or create Conversation
         conv_stmt = select(Conversation).where(Conversation.lead_id == lead.id)

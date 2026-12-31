@@ -1,13 +1,10 @@
 'use client';
 
 import React, { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/api';
 import {
   Card,
-  CardHeader,
-  CardTitle,
-  CardContent,
   Button,
   Input,
   Dialog,
@@ -23,25 +20,27 @@ import {
 import {
   Kanban,
   DollarSign,
-  Plus,
-  ArrowRight,
-  Clock,
-  Building,
-  CheckCircle2,
 } from 'lucide-react';
 
 const PIPELINE_COLUMNS = [
-  { stage: 'REPLIED', label: 'Replied', color: 'border-purple-300' },
+  { stage: 'IMPORTED', label: 'Discovered', color: 'border-slate-300' },
+  { stage: 'RESEARCHED', label: 'Researched', color: 'border-sky-300' },
+  { stage: 'QUALIFIED', label: 'Qualified', color: 'border-teal-400' },
+  { stage: 'OUTREACH_ELIGIBLE', label: 'Outreach Eligible', color: 'border-cyan-400' },
+  { stage: 'CONTACTED', label: 'Contacted', color: 'border-violet-300' },
+  { stage: 'REPLIED', label: 'Replied', color: 'border-purple-400' },
   { stage: 'INTERESTED', label: 'Interested', color: 'border-blue-400' },
-  { stage: 'MEETING_REQUESTED', label: 'Meeting Set', color: 'border-indigo-400' },
+  { stage: 'NEGOTIATION', label: 'Negotiation', color: 'border-indigo-400' },
   { stage: 'PROPOSAL_SENT', label: 'Proposal Sent', color: 'border-amber-400' },
+  { stage: 'FOLLOW_UP', label: 'Follow-up', color: 'border-orange-300' },
   { stage: 'WON', label: 'Won & Paid', color: 'border-emerald-500' },
   { stage: 'LOST', label: 'Lost', color: 'border-rose-400' },
+  { stage: 'SUPPRESSED', label: 'Suppressed', color: 'border-red-500' },
 ];
 
 export default function CrmPipelinePage() {
   const queryClient = useQueryClient();
-  const [selectedLead, setSelectedLead] = useState<any | null>(null);
+  const [draggedLead, setDraggedLead] = useState<{ id: string; fromStage: string } | null>(null);
   const [revenueModalLead, setRevenueModalLead] = useState<any | null>(null);
   const [revenueAmount, setRevenueAmount] = useState('');
   const [revenueDescription, setRevenueDescription] = useState('Web development deposit');
@@ -51,45 +50,17 @@ export default function CrmPipelinePage() {
     queryFn: () => apiFetch('/api/crm/summary'),
   });
 
-  // Fetch leads for key pipeline stages
-  const { data: interestedLeads } = useQuery({
-    queryKey: ['crm-stage-INTERESTED'],
-    queryFn: () => apiFetch('/api/crm/stage/INTERESTED?limit=50'),
+  const stageResults = useQueries({
+    queries: PIPELINE_COLUMNS.map((col) => ({
+      queryKey: [`crm-stage-${col.stage}`],
+      queryFn: () => apiFetch(`/api/crm/stage/${col.stage}?limit=50`),
+    })),
   });
 
-  const { data: repliedLeads } = useQuery({
-    queryKey: ['crm-stage-REPLIED'],
-    queryFn: () => apiFetch('/api/crm/stage/REPLIED?limit=50'),
-  });
-
-  const { data: meetingLeads } = useQuery({
-    queryKey: ['crm-stage-MEETING_REQUESTED'],
-    queryFn: () => apiFetch('/api/crm/stage/MEETING_REQUESTED?limit=50'),
-  });
-
-  const { data: proposalLeads } = useQuery({
-    queryKey: ['crm-stage-PROPOSAL_SENT'],
-    queryFn: () => apiFetch('/api/crm/stage/PROPOSAL_SENT?limit=50'),
-  });
-
-  const { data: wonLeads } = useQuery({
-    queryKey: ['crm-stage-WON'],
-    queryFn: () => apiFetch('/api/crm/stage/WON?limit=50'),
-  });
-
-  const { data: lostLeads } = useQuery({
-    queryKey: ['crm-stage-LOST'],
-    queryFn: () => apiFetch('/api/crm/stage/LOST?limit=50'),
-  });
-
-  const leadsMap: Record<string, any[]> = {
-    REPLIED: repliedLeads?.items || [],
-    INTERESTED: interestedLeads?.items || [],
-    MEETING_REQUESTED: meetingLeads?.items || [],
-    PROPOSAL_SENT: proposalLeads?.items || [],
-    WON: wonLeads?.items || [],
-    LOST: lostLeads?.items || [],
-  };
+  const stageQueries = PIPELINE_COLUMNS.reduce((acc, col, idx) => {
+    acc[col.stage] = stageResults[idx];
+    return acc;
+  }, {} as Record<string, any>);
 
   const moveStageMutation = useMutation({
     mutationFn: ({ id, newStage }: { id: string; newStage: string }) =>
@@ -140,7 +111,6 @@ export default function CrmPipelinePage() {
 
   return (
     <div className="space-y-6">
-      {/* Header with Revenue Summary */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center">
@@ -148,13 +118,21 @@ export default function CrmPipelinePage() {
             Sales Pipeline &amp; Revenue Tracking
           </h1>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Manage deal stages from first prospect reply to closed project revenue.
+            Drag and drop leads across stages from discovery to closed revenue.
           </p>
         </div>
-        <div className="flex items-center space-x-3 bg-card border rounded-lg p-3 shadow-sm">
+        <div className="flex items-center space-x-4 bg-card border rounded-lg p-3 shadow-sm">
+          <div className="text-right border-r pr-4">
+            <div className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">
+              Estimated Pipeline
+            </div>
+            <div className="text-base font-bold text-foreground">
+              {formatCurrency(summary?.totalExpectedRevenue)}
+            </div>
+          </div>
           <div className="text-right">
             <div className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">
-              Total Confirmed Revenue
+              Confirmed Revenue
             </div>
             <div className="text-lg font-black text-emerald-600">
               {formatCurrency(summary?.totalConfirmedRevenue)}
@@ -163,43 +141,46 @@ export default function CrmPipelinePage() {
         </div>
       </div>
 
-      {/* Kanban Board Container */}
-      <div className="flex gap-4 overflow-x-auto pb-4 items-start min-h-[600px]">
+      {/* Drag-and-Drop 13-Stage Kanban Board */}
+      <div className="flex gap-3 overflow-x-auto pb-4 items-start min-h-[600px]">
         {PIPELINE_COLUMNS.map((col) => {
-          const leads = leadsMap[col.stage] || [];
+          const leads = stageQueries[col.stage]?.data?.items || [];
 
           return (
             <div
               key={col.stage}
-              className={`w-72 shrink-0 rounded-lg border bg-muted/20 flex flex-col max-h-[700px] ${col.color}`}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={() => {
+                if (draggedLead && draggedLead.fromStage !== col.stage) {
+                  moveStageMutation.mutate({ id: draggedLead.id, newStage: col.stage });
+                }
+                setDraggedLead(null);
+              }}
+              className={`w-64 shrink-0 rounded-lg border bg-muted/20 flex flex-col max-h-[680px] ${col.color}`}
             >
-              {/* Column Header */}
               <div className="p-3 border-b bg-card rounded-t-lg flex items-center justify-between">
-                <div className="flex items-center space-x-2">
-                  <span className="font-bold text-xs text-foreground">{col.label}</span>
-                  <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
-                    {leads.length}
-                  </Badge>
-                </div>
+                <span className="font-bold text-xs text-foreground">{col.label}</span>
+                <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                  {leads.length}
+                </Badge>
               </div>
 
-              {/* Column Cards */}
               <div className="p-2 flex-1 overflow-y-auto space-y-2">
                 {leads.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-muted-foreground">
-                    No leads in {col.label}
+                  <div className="p-5 text-center text-[11px] text-muted-foreground">
+                    Drop or move leads here
                   </div>
                 ) : (
                   leads.map((lead: any) => (
                     <Card
                       key={lead.id}
-                      className="p-3 shadow-sm hover:shadow transition bg-card border text-xs space-y-2"
+                      draggable
+                      onDragStart={() => setDraggedLead({ id: lead.id, fromStage: col.stage })}
+                      className="p-3 shadow-sm hover:shadow transition bg-card border text-xs space-y-2 cursor-grab active:cursor-grabbing"
                     >
-                      <div className="font-bold text-foreground truncate">
-                        {lead.businessName}
-                      </div>
+                      <div className="font-bold text-foreground truncate">{lead.businessName}</div>
                       <div className="text-[11px] text-muted-foreground truncate font-mono">
-                        {lead.email}
+                        {lead.email || [lead.city, lead.country].filter(Boolean).join(', ') || 'No contact'}
                       </div>
 
                       {lead.confirmedRevenue > 0 && (
@@ -208,7 +189,6 @@ export default function CrmPipelinePage() {
                         </div>
                       )}
 
-                      {/* Stage transition controls */}
                       <div className="flex items-center justify-between pt-1 border-t">
                         <select
                           value={lead.crmStatus}
@@ -248,7 +228,6 @@ export default function CrmPipelinePage() {
         })}
       </div>
 
-      {/* Record Revenue Modal */}
       {revenueModalLead && (
         <Dialog open={!!revenueModalLead} onOpenChange={() => setRevenueModalLead(null)}>
           <DialogContent className="max-w-md">

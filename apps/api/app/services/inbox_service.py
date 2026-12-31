@@ -8,17 +8,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ..config import get_settings
-from ..models.conversation import Conversation, InboundMessage
+from ..models.conversation import Conversation, InboundMessage, WhatsAppMessage
 from ..models.lead import Lead
 from ..models.email import EmailMessage
 from ..models.suppression import SuppressionEntry
 from ..models.sender_profile import SenderProfile
 from ..models.user import User
 from ..schemas.inbox import SendReplySchema, ComposeMessageSchema
-from ..enums import EmailStatus, ValidationStatus, CrmStatus
+from ..enums import AssigneeType, ChannelType, EmailStatus, FollowUpStatus, ValidationStatus, CrmStatus
 from ..errors import NotFoundError, ValidationError, ErrorCode
 from ..queue import get_queue
 from .audit_service import AuditService
+from .follow_up_service import FollowUpService
+from .whatsapp_service import is_within_24h_window
 
 logger = logging.getLogger("shaliach.inbox")
 
@@ -28,30 +30,54 @@ class InboxService:
         self.db = db
         self.audit = audit
 
-    async def list_conversations(self, limit: int = 30, offset: int = 0) -> dict:
-        count_stmt = select(func.count(Conversation.id))
-        total_count = (await self.db.execute(count_stmt)).scalar() or 0
-
+    async def list_conversations(self, limit: int = 50, offset: int = 0, view: str = "ALL", channel: str = "ALL") -> dict:
         stmt = (
             select(Conversation)
             .options(
                 selectinload(Conversation.lead),
                 selectinload(Conversation.inbound_messages),
+                selectinload(Conversation.whatsapp_messages),
             )
             .order_by(desc(Conversation.last_message_at))
-            .limit(limit)
-            .offset(offset)
         )
-        result = await self.db.execute(stmt)
-        convs = result.scalars().all()
+        if channel and channel != "ALL":
+            stmt = stmt.where(Conversation.channel == channel)
+
+        convs = (await self.db.execute(stmt)).scalars().all()
+
+        filtered = []
+        for c in convs:
+            stage = c.lead.crm_status if c.lead else ""
+            if view == "UNREAD" and (c.unread_count or 0) <= 0:
+                continue
+            elif view == "AI" and not (c.ai_enabled and c.assigned_to == AssigneeType.AI.value):
+                continue
+            elif view == "HUMAN" and c.assigned_to != AssigneeType.HUMAN.value:
+                continue
+            elif view == "QUALIFIED" and stage not in (
+                CrmStatus.QUALIFIED.value,
+                CrmStatus.INTERESTED.value,
+                CrmStatus.MEETING_REQUESTED.value,
+                CrmStatus.NEGOTIATION.value,
+                CrmStatus.PROPOSAL_SENT.value,
+            ):
+                continue
+            elif view == "FOLLOW_UPS" and stage not in (CrmStatus.CONTACTED.value, CrmStatus.FOLLOW_UP.value):
+                continue
+            elif view == "CLOSED" and stage not in (CrmStatus.WON.value, CrmStatus.LOST.value):
+                continue
+            filtered.append(c)
+
+        total_count = len(filtered)
+        convs_page = filtered[offset : offset + limit]
 
         items = []
-        lead_ids_without_inbound = [c.lead_id for c in convs if not c.inbound_messages]
+        lead_ids_without_msgs = [c.lead_id for c in convs_page if not c.inbound_messages and not c.whatsapp_messages]
         out_messages_by_lead = {}
-        if lead_ids_without_inbound:
+        if lead_ids_without_msgs:
             out_stmt = (
                 select(EmailMessage)
-                .where(EmailMessage.lead_id.in_(lead_ids_without_inbound))
+                .where(EmailMessage.lead_id.in_(lead_ids_without_msgs))
                 .order_by(desc(EmailMessage.created_at))
             )
             out_res = (await self.db.execute(out_stmt)).scalars().all()
@@ -59,18 +85,30 @@ class InboxService:
                 if em.lead_id not in out_messages_by_lead:
                     out_messages_by_lead[em.lead_id] = em
 
-        for c in convs:
-            last_msg = c.inbound_messages[-1] if c.inbound_messages else None
-            out_msg = out_messages_by_lead.get(c.lead_id) if not last_msg else None
+        for c in convs_page:
+            last_wa = c.whatsapp_messages[-1] if c.whatsapp_messages else None
+            last_in = c.inbound_messages[-1] if c.inbound_messages else None
+            out_msg = out_messages_by_lead.get(c.lead_id) if (not last_in and not last_wa) else None
 
             last_msg_data = None
-            if last_msg:
+            if c.channel == ChannelType.WHATSAPP.value and last_wa:
                 last_msg_data = {
-                    "id": last_msg.id,
-                    "subject": last_msg.subject,
-                    "textBody": last_msg.text_body,
-                    "receivedAt": last_msg.received_at.isoformat() if last_msg.received_at else None,
-                    "classification": last_msg.classification,
+                    "id": last_wa.id,
+                    "subject": c.subject,
+                    "textBody": last_wa.text_body,
+                    "receivedAt": last_wa.created_at.isoformat() if last_wa.created_at else None,
+                    "classification": last_wa.classification,
+                    "isOutgoing": last_wa.direction == "OUTBOUND",
+                    "status": last_wa.status,
+                    "messageType": last_wa.message_type,
+                }
+            elif last_in:
+                last_msg_data = {
+                    "id": last_in.id,
+                    "subject": last_in.subject,
+                    "textBody": last_in.text_body,
+                    "receivedAt": last_in.received_at.isoformat() if last_in.received_at else None,
+                    "classification": last_in.classification,
                     "isOutgoing": False,
                 }
             elif out_msg:
@@ -87,6 +125,13 @@ class InboxService:
                 "id": c.id,
                 "leadId": c.lead_id,
                 "subject": c.subject,
+                "channel": c.channel,
+                "assignedTo": c.assigned_to,
+                "aiEnabled": bool(c.ai_enabled),
+                "aiPausedReason": c.ai_paused_reason,
+                "unreadCount": c.unread_count or 0,
+                "waWindowExpiresAt": c.wa_window_expires_at.isoformat() if c.wa_window_expires_at else None,
+                "within24hWindow": is_within_24h_window(c.wa_window_expires_at),
                 "messageCount": c.message_count,
                 "lastMessageAt": c.last_message_at.isoformat() if c.last_message_at else None,
                 "createdAt": c.created_at.isoformat() if c.created_at else None,
@@ -94,7 +139,14 @@ class InboxService:
                     "id": c.lead.id,
                     "businessName": c.lead.business_name,
                     "email": c.lead.email,
+                    "phone": c.lead.phone,
+                    "whatsappNumber": c.lead.whatsapp_number,
                     "firstName": c.lead.first_name,
+                    "category": c.lead.category,
+                    "city": c.lead.city,
+                    "country": c.lead.country,
+                    "leadScore": c.lead.lead_score,
+                    "priority": c.lead.priority,
                     "crmStatus": c.lead.crm_status,
                 } if c.lead else None,
                 "lastMessage": last_msg_data,
@@ -108,6 +160,7 @@ class InboxService:
             .options(
                 selectinload(Conversation.lead),
                 selectinload(Conversation.inbound_messages),
+                selectinload(Conversation.whatsapp_messages),
             )
             .where(Conversation.id == conversation_id)
         )
@@ -115,6 +168,10 @@ class InboxService:
         c = result.scalar_one_or_none()
         if not c:
             raise NotFoundError("Conversation", conversation_id)
+
+        if c.unread_count and c.unread_count > 0:
+            c.unread_count = 0
+            await self.db.commit()
 
         inbound = []
         for msg in c.inbound_messages:
@@ -168,10 +225,40 @@ class InboxService:
             for em in out_res.scalars().all()
         ]
 
+        whatsapp_messages = [
+            {
+                "id": wm.id,
+                "waMessageId": wm.wa_message_id,
+                "direction": wm.direction,
+                "messageType": wm.message_type,
+                "fromNumber": wm.from_number,
+                "toNumber": wm.to_number,
+                "textBody": wm.text_body,
+                "mediaUrl": wm.media_url,
+                "mediaMimeType": wm.media_mime_type,
+                "mediaFilename": wm.media_filename,
+                "interactivePayload": wm.interactive_payload,
+                "templateName": wm.template_name,
+                "status": wm.status,
+                "errorMessage": wm.error_message,
+                "sentBy": wm.sent_by,
+                "classification": wm.classification,
+                "createdAt": wm.created_at.isoformat() if wm.created_at else None,
+            }
+            for wm in sorted(c.whatsapp_messages or [], key=lambda x: x.created_at or datetime.min.replace(tzinfo=timezone.utc))
+        ]
+
         return {
             "id": c.id,
             "leadId": c.lead_id,
             "subject": c.subject,
+            "channel": c.channel,
+            "assignedTo": c.assigned_to,
+            "aiEnabled": bool(c.ai_enabled),
+            "aiPausedReason": c.ai_paused_reason,
+            "unreadCount": c.unread_count or 0,
+            "waWindowExpiresAt": c.wa_window_expires_at.isoformat() if c.wa_window_expires_at else None,
+            "within24hWindow": is_within_24h_window(c.wa_window_expires_at),
             "messageCount": c.message_count,
             "lastMessageAt": c.last_message_at.isoformat() if c.last_message_at else None,
             "createdAt": c.created_at.isoformat() if c.created_at else None,
@@ -179,13 +266,66 @@ class InboxService:
                 "id": c.lead.id,
                 "businessName": c.lead.business_name,
                 "email": c.lead.email,
+                "phone": c.lead.phone,
+                "whatsappNumber": c.lead.whatsapp_number,
+                "website": c.lead.website,
+                "category": c.lead.category,
+                "city": c.lead.city,
+                "state": c.lead.state,
+                "country": c.lead.country,
                 "firstName": c.lead.first_name,
+                "notes": c.lead.notes,
+                "leadScore": c.lead.lead_score,
+                "priority": c.lead.priority,
+                "websiteStatus": c.lead.website_status,
+                "researchSummary": c.lead.research_summary,
+                "scoreBreakdown": c.lead.score_breakdown,
                 "crmStatus": c.lead.crm_status,
                 "expectedRevenue": float(c.lead.expected_revenue) if c.lead.expected_revenue is not None else None,
                 "confirmedRevenue": float(c.lead.confirmed_revenue) if c.lead.confirmed_revenue is not None else None,
             } if c.lead else None,
             "inboundMessages": inbound,
             "emailMessages": email_messages,
+            "whatsappMessages": whatsapp_messages,
+        }
+
+    async def set_assignment(
+        self,
+        conversation_id: str,
+        assigned_to: str,
+        ai_enabled: bool,
+        reason: str | None = None,
+        user_id: str | None = None,
+    ) -> dict:
+        c = (await self.db.execute(select(Conversation).where(Conversation.id == conversation_id))).scalar_one_or_none()
+        if not c:
+            raise NotFoundError("Conversation", conversation_id)
+
+        c.assigned_to = assigned_to.upper()
+        c.ai_enabled = bool(ai_enabled)
+        c.ai_paused_reason = reason
+        await self.db.commit()
+
+        # If human takes over, pause pending follow-ups automatically
+        if c.assigned_to == AssigneeType.HUMAN.value or not c.ai_enabled:
+            await FollowUpService(self.db).cancel_pending_for_lead(
+                c.lead_id,
+                cancel_status=FollowUpStatus.PAUSED_HUMAN.value,
+                outcome="Human operator took over conversation",
+            )
+
+        await self.audit.log(
+            action="CONVERSATION_ASSIGNMENT",
+            entity_type="Conversation",
+            entity_id=conversation_id,
+            user_id=user_id,
+            metadata={"assignedTo": c.assigned_to, "aiEnabled": c.ai_enabled, "reason": reason},
+        )
+        return {
+            "id": c.id,
+            "assignedTo": c.assigned_to,
+            "aiEnabled": c.ai_enabled,
+            "aiPausedReason": c.ai_paused_reason,
         }
 
     async def send_reply(self, conversation_id: str, dto: SendReplySchema, user_id: str | None = None) -> dict:

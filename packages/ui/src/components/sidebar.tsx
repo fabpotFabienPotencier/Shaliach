@@ -16,6 +16,8 @@ import {
   LogOut,
   Sparkles,
   Server,
+  PhoneCall,
+  Bot,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from './button';
@@ -29,11 +31,13 @@ export interface SidebarNavItem {
 
 export const SIDEBAR_NAV_ITEMS: SidebarNavItem[] = [
   { title: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
-  { title: 'Leads', href: '/leads', icon: Users },
+  { title: 'Leads & Research', href: '/leads', icon: Users },
   { title: 'Imports', href: '/imports', icon: UploadCloud },
   { title: 'Campaigns', href: '/campaigns', icon: Send },
   { title: 'Approval Queue', href: '/approval', icon: CheckSquare },
-  { title: 'Inbox', href: '/inbox', icon: Inbox },
+  { title: 'Unified Inbox', href: '/inbox', icon: Inbox },
+  { title: 'Voice Calls', href: '/calls', icon: PhoneCall },
+  { title: 'AI Sales Agent', href: '/ai-agent', icon: Bot },
   { title: 'CRM Pipeline', href: '/crm', icon: Kanban },
   { title: 'Analytics', href: '/analytics', icon: BarChart3 },
   { title: 'Suppression', href: '/suppression', icon: ShieldBan },

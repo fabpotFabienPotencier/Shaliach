@@ -5,8 +5,8 @@ import { useRouter, usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { Sidebar, LoadingState, SIDEBAR_NAV_ITEMS, cn } from '@shaliach/ui';
 import { useQuery } from '@tanstack/react-query';
-import { apiFetch, getAssetUrl } from '@/lib/api';
-import { Search, Menu, X, LogOut, Server } from 'lucide-react';
+import { apiFetch, getAssetUrl, API_URL } from '@/lib/api';
+import { Search, Menu, X, LogOut, Server, PhoneIncoming } from 'lucide-react';
 
 export default function DashboardLayout({
   children,
@@ -17,12 +17,34 @@ export default function DashboardLayout({
   const router = useRouter();
   const pathname = usePathname();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [incomingCallBanner, setIncomingCallBanner] = useState<any | null>(null);
 
   useEffect(() => {
     if (!isLoading && !user) {
       router.push('/login');
     }
   }, [user, isLoading, router]);
+
+  useEffect(() => {
+    if (!user || typeof window === 'undefined' || !('EventSource' in window)) return;
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(`${API_URL.replace(/\/+$/, '')}/api/realtime/stream`, { withCredentials: true });
+      es.onmessage = (evt) => {
+        try {
+          const parsed = JSON.parse(evt.data);
+          if (parsed?.type === 'call.incoming' && parsed?.payload?.status === 'RINGING') {
+            setIncomingCallBanner(parsed.payload);
+          } else if (parsed?.type === 'call.updated' && parsed?.payload?.status !== 'RINGING') {
+            setIncomingCallBanner((prev: any) => (prev?.id === parsed.payload.id ? null : prev));
+          }
+        } catch {}
+      };
+    } catch {}
+    return () => {
+      es?.close();
+    };
+  }, [user]);
 
   // Close mobile drawer automatically when navigating to a new route
   useEffect(() => {
@@ -295,6 +317,42 @@ export default function DashboardLayout({
 
         {/* Page Content Scrollable Container */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-6 md:p-8 bg-slate-50/50 dark:bg-slate-950/50">
+          {incomingCallBanner && (
+            <div className="mx-auto max-w-7xl mb-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 flex items-center justify-between shadow-sm">
+              <div className="flex items-center space-x-3 text-xs">
+                <div className="h-9 w-9 rounded-full bg-emerald-600 text-white flex items-center justify-center animate-pulse">
+                  <PhoneIncoming className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="font-bold text-foreground">
+                    Incoming WhatsApp Call: {incomingCallBanner.businessName || incomingCallBanner.fromNumber}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground font-mono">
+                    {incomingCallBanner.fromNumber} · Handler: {incomingCallBanner.handlerType}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center space-x-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIncomingCallBanner(null);
+                    router.push('/calls');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+                >
+                  Open Calls Console
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIncomingCallBanner(null)}
+                  className="p-1 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
           <div className="mx-auto max-w-7xl space-y-6">{children}</div>
         </main>
       </div>

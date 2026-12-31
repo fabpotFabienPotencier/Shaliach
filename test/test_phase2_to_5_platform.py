@@ -1,0 +1,176 @@
+"""
+Shaliach AI — Phases 2-5 Automated Unit & Contract Tests
+Runs with stdlib unittest inside the existing API container:
+  python -m unittest discover -s /app/test -v
+"""
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import AsyncMock, MagicMock
+
+ROOT = Path(__file__).resolve().parents[1]
+if (ROOT / "apps" / "api" / "app").exists():
+    API_DIR = ROOT / "apps" / "api"
+elif (ROOT / "app").exists():
+    API_DIR = ROOT
+else:
+    API_DIR = Path("/app")
+
+if str(API_DIR) not in sys.path:
+    sys.path.insert(0, str(API_DIR))
+
+from app.enums import AssigneeType, CallStatus, ChannelType, CrmStatus, FollowUpStatus, ValidationStatus
+from app.services.ai_sales_agent import detect_escalation_triggers, validate_pricing_guardrails
+from app.services.calling_service import create_livekit_access_token, evaluate_calling_eligibility
+from app.services.follow_up_service import FollowUpService
+from app.services.whatsapp_service import is_within_24h_window, normalize_wa_phone, verify_meta_signature
+
+
+class TestAISalesAgentAndGuardrails(unittest.TestCase):
+    def setUp(self):
+        self.kb = [
+            {
+                "category": "SERVICE",
+                "title": "Conversion Website & Booking Portal",
+                "content": "Mobile redesign + booking",
+                "standardPrice": 1800,
+                "minPrice": 1200,
+                "maxDiscountPct": 15,
+                "isActive": True,
+            }
+        ]
+
+    def test_pricing_guardrail_blocks_below_min_price_and_excess_discount(self):
+        bad_price = "We can build the entire site for $600 today."
+        res1 = validate_pricing_guardrails(bad_price, self.kb)
+        self.assertTrue(res1["blocked"])
+        self.assertFalse(res1["valid"])
+
+        bad_discount = "I can give you 35% discount on this package."
+        res2 = validate_pricing_guardrails(bad_discount, self.kb)
+        self.assertTrue(res2["blocked"])
+
+        valid_reply = "Our Conversion Website & Booking Portal typically starts at $1,800."
+        res3 = validate_pricing_guardrails(valid_reply, self.kb)
+        self.assertFalse(res3["blocked"])
+        self.assertTrue(res3["valid"])
+
+    def test_escalation_triggers_for_payment_human_legal_and_custom(self):
+        esc1 = detect_escalation_triggers("Can I speak to Joshua directly? Ready to pay now.")
+        self.assertTrue(esc1["needsEscalation"])
+        self.assertIn("HUMAN_REQUESTED", esc1["reasons"])
+        self.assertIn("READY_TO_PAY", esc1["reasons"])
+
+        esc2 = detect_escalation_triggers("Please send your NDA and IP ownership contract.")
+        self.assertTrue(esc2["needsEscalation"])
+        self.assertIn("LEGAL_OR_CONTRACT_QUESTION", esc2["reasons"])
+
+        esc3 = detect_escalation_triggers("Yes, tell me more about booking tables.", classification="INTERESTED", confidence=0.9)
+        self.assertFalse(esc3["needsEscalation"])
+
+
+class TestWhatsAppAndCallingEligibility(unittest.TestCase):
+    def test_meta_hmac_signature_and_phone_normalization(self):
+        import hashlib, hmac
+        secret = "test_app_secret_123"
+        raw_body = b'{"object":"whatsapp_business_account","entry":[]}'
+        sig = "sha256=" + hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
+
+        self.assertTrue(verify_meta_signature(secret, raw_body, sig))
+        self.assertFalse(verify_meta_signature(secret, raw_body, "sha256=invalidhex"))
+        self.assertFalse(verify_meta_signature(secret, raw_body, None))
+        self.assertEqual(normalize_wa_phone("+234 801-234-5678"), "2348012345678")
+
+    def test_24h_customer_service_window(self):
+        now = datetime.now(timezone.utc)
+        self.assertTrue(is_within_24h_window(now + timedelta(hours=2), now=now))
+        self.assertFalse(is_within_24h_window(now - timedelta(minutes=1), now=now))
+        self.assertFalse(is_within_24h_window(None, now=now))
+
+    def test_calling_eligibility_enforces_country_and_coexistence_rules(self):
+        # Nigeria (+234): incoming allowed on Cloud-API-only, outbound blocked by Meta
+        ng_res = evaluate_calling_eligibility(
+            phone_number_id="12345",
+            access_token="token",
+            coexistence_mode=False,
+            calling_enabled=True,
+            country_code="NG",
+            business_number="+2348012345678",
+        )
+        self.assertTrue(ng_res["inboundSupported"])
+        self.assertFalse(ng_res["outboundSupported"])
+        self.assertFalse(ng_res["videoSupported"])
+
+        # UK (+44): both incoming and outgoing allowed on Cloud-API-only
+        uk_res = evaluate_calling_eligibility(
+            phone_number_id="12345",
+            access_token="token",
+            coexistence_mode=False,
+            calling_enabled=True,
+            country_code="GB",
+            business_number="+447700900123",
+        )
+        self.assertTrue(uk_res["inboundSupported"])
+        self.assertTrue(uk_res["outboundSupported"])
+
+        # Coexistence ON: Cloud API calling disabled
+        coex_res = evaluate_calling_eligibility(
+            phone_number_id="12345",
+            access_token="token",
+            coexistence_mode=True,
+            calling_enabled=True,
+            country_code="GB",
+            business_number="+447700900123",
+        )
+        self.assertFalse(coex_res["inboundSupported"])
+        self.assertFalse(coex_res["outboundSupported"])
+
+    def test_livekit_jwt_generation(self):
+        token = create_livekit_access_token("devkey", "secret123456", "wa-call-test", "joshua")
+        parts = token.split(".")
+        self.assertEqual(len(parts), 3)
+
+
+class TestFollowUpCancellationGuards(unittest.IsolatedAsyncioTestCase):
+    async def test_follow_up_stops_on_human_takeover_or_suppression(self):
+        mock_db = MagicMock()
+        mock_task = MagicMock(lead_id="lead-1", conversation_id="conv-1")
+
+        # Lead exists, not suppressed, no reply yet, but Conversation assigned to HUMAN
+        mock_lead = MagicMock(
+            validation_status=ValidationStatus.VALID.value,
+            crm_status=CrmStatus.CONTACTED.value,
+            normalized_email="owner@restaurant.ng",
+            last_reply_at=None,
+            last_contacted_at=datetime.now(timezone.utc) - timedelta(days=3),
+        )
+        mock_conv = MagicMock(assigned_to=AssigneeType.HUMAN.value, ai_enabled=False)
+
+        r_lead = MagicMock(); r_lead.scalar_one_or_none.return_value = mock_lead
+        r_supp = MagicMock(); r_supp.scalar_one_or_none.return_value = None
+        r_conv = MagicMock(); r_conv.scalar_one_or_none.return_value = mock_conv
+        mock_db.execute = AsyncMock(side_effect=[r_lead, r_supp, r_conv])
+
+        svc = FollowUpService(mock_db)
+        eligible, cancel_status, _ = await svc.check_task_eligibility(mock_task)
+        self.assertFalse(eligible)
+        self.assertEqual(cancel_status, FollowUpStatus.PAUSED_HUMAN.value)
+
+
+class TestPhase2To5MigrationsAndEnums(unittest.TestCase):
+    def test_migrations_and_enums(self):
+        self.assertEqual(ChannelType.WHATSAPP.value, "WHATSAPP")
+        self.assertEqual(CallStatus.PRE_ACCEPTED.value, "PRE_ACCEPTED")
+        mig_dir = ROOT / "infrastructure" / "migrations"
+        if mig_dir.exists():
+            up_sql = (mig_dir / "002_phase2_to_5_up.sql").read_text(encoding="utf-8")
+            down_sql = (mig_dir / "002_phase2_to_5_down.sql").read_text(encoding="utf-8")
+            for tbl in ("whatsapp_messages", "sales_knowledge", "channel_consents", "follow_up_tasks", "call_records"):
+                self.assertIn(f"CREATE TABLE IF NOT EXISTS {tbl}", up_sql)
+                self.assertIn(f"DROP TABLE IF EXISTS {tbl}", down_sql)
+
+
+if __name__ == "__main__":
+    unittest.main()
