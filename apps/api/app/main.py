@@ -63,6 +63,11 @@ async def lifespan(app: FastAPI):
     yield
 
     logger.info("Shutting down Shaliach AI API...")
+    try:
+        from .services.realtime_hub import shutdown_realtime_hub
+        await shutdown_realtime_hub()
+    except Exception:
+        pass
     await close_queue()
     await close_redis()
     await engine.dispose()

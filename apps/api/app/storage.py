@@ -41,6 +41,7 @@ class StorageService:
     def upload_file(self, key: str, body: bytes, content_type: str = "application/octet-stream") -> str:
         """Upload a file to R2 storage (or fallback to Redis cache if R2 not configured)."""
         if not self._s3:
+            r = None
             try:
                 import redis
                 r = redis.from_url(self.settings.REDIS_URL)
@@ -48,6 +49,9 @@ class StorageService:
                 logger.info(f"R2 not configured — saved {key} ({len(body)} bytes) to Redis storage")
             except Exception as e:
                 logger.warning(f"Failed to store {key} in Redis storage: {e}")
+            finally:
+                if r is not None:
+                    r.close()
             return key
         try:
             self._s3.put_object(
@@ -65,6 +69,7 @@ class StorageService:
     def download_file(self, key: str) -> bytes | None:
         """Download a file from R2 as bytes (or fallback to Redis cache)."""
         if not self._s3:
+            r = None
             try:
                 import redis
                 r = redis.from_url(self.settings.REDIS_URL)
@@ -74,6 +79,9 @@ class StorageService:
                     return data
             except Exception as e:
                 logger.warning(f"Failed to retrieve {key} from Redis storage: {e}")
+            finally:
+                if r is not None:
+                    r.close()
             return None
         try:
             response = self._s3.get_object(Bucket=self.settings.R2_BUCKET, Key=key)

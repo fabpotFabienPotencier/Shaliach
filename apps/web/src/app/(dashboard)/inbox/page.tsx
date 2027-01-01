@@ -310,7 +310,12 @@ export default function InboxPage() {
     }
   }, [senders]);
 
-  // Real-time SSE updates
+  // Real-time SSE updates (stable connection across chat switches)
+  const selectedConvIdRef = useRef<string | null>(selectedConversationId);
+  useEffect(() => {
+    selectedConvIdRef.current = selectedConversationId;
+  }, [selectedConversationId]);
+
   useEffect(() => {
     if (!user || typeof window === 'undefined' || !('EventSource' in window)) return;
     let es: EventSource | null = null;
@@ -320,15 +325,15 @@ export default function InboxPage() {
       });
       es.onmessage = () => {
         queryClient.invalidateQueries({ queryKey: ['conversations'] });
-        if (selectedConversationId) {
-          queryClient.invalidateQueries({ queryKey: ['conversation', selectedConversationId] });
+        if (selectedConvIdRef.current) {
+          queryClient.invalidateQueries({ queryKey: ['conversation', selectedConvIdRef.current] });
         }
       };
     } catch {}
     return () => {
       es?.close();
     };
-  }, [user, selectedConversationId, queryClient]);
+  }, [user, queryClient]);
 
   const {
     data: conversationsData,
