@@ -899,6 +899,91 @@ export default function SettingsPage() {
                     }
                   />
                 </label>
+
+                <div className="pt-3 border-t space-y-3">
+                  <label className="flex items-center justify-between p-3 rounded-lg border cursor-pointer">
+                    <div>
+                      <div className="font-semibold">Anti-Ban Template Outreach Drip</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Sends approved WhatsApp opener templates only to consented leads, with batch rest &amp; GREEN quality circuit breaker.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={String(sysSettings?.wa_outreach_enabled) === 'true'}
+                      onChange={(e) =>
+                        toggleSystemSettingMutation.mutate({
+                          key: 'wa_outreach_enabled',
+                          value: e.target.checked ? 'true' : 'false',
+                        })
+                      }
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="space-y-1">
+                      <label className="font-semibold text-muted-foreground">Approved Template Name</label>
+                      <Input
+                        defaultValue={String(sysSettings?.wa_opener_template_name || 'fixhubtech_intro_v1')}
+                        onBlur={(e) =>
+                          toggleSystemSettingMutation.mutate({
+                            key: 'wa_opener_template_name',
+                            value: e.target.value.trim() || 'fixhubtech_intro_v1',
+                          })
+                        }
+                        className="h-8 text-xs font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="font-semibold text-muted-foreground">Daily Warm-up Cap (TIER_250 safe: 10–15)</label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={200}
+                        defaultValue={String(sysSettings?.wa_daily_limit || '12')}
+                        onBlur={(e) =>
+                          toggleSystemSettingMutation.mutate({
+                            key: 'wa_daily_limit',
+                            value: e.target.value || '12',
+                          })
+                        }
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="font-semibold text-muted-foreground">Messages Per Batch</label>
+                      <Input
+                        type="number"
+                        min={1}
+                        max={20}
+                        defaultValue={String(sysSettings?.wa_batch_size || '4')}
+                        onBlur={(e) =>
+                          toggleSystemSettingMutation.mutate({
+                            key: 'wa_batch_size',
+                            value: e.target.value || '4',
+                          })
+                        }
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="font-semibold text-muted-foreground">Rest / Cool-down (Minutes)</label>
+                      <Input
+                        type="number"
+                        min={15}
+                        max={360}
+                        defaultValue={String(sysSettings?.wa_rest_minutes || '90')}
+                        onBlur={(e) =>
+                          toggleSystemSettingMutation.mutate({
+                            key: 'wa_rest_minutes',
+                            value: e.target.value || '90',
+                          })
+                        }
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                  </div>
+                </div>
               </CardContent>
             </Card>
           </div>

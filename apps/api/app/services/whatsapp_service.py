@@ -40,7 +40,10 @@ from .telegram_service import get_telegram_service
 
 logger = logging.getLogger("shaliach.whatsapp")
 
-OPT_OUT_KEYWORDS = {"stop", "unsubscribe", "cancel", "opt out", "opt-out", "optout", "quit", "end"}
+OPT_OUT_KEYWORDS = {
+    "stop", "stop messages", "stop promotions", "unsubscribe", "cancel",
+    "opt out", "opt-out", "optout", "quit", "end", "not interested",
+}
 CONFIRMATION_REPLY_WORDS = {"yes", "yeah", "yep", "sure", "speaking", "i am", "that's me", "thats me", "this is", "correct"}
 
 
@@ -889,6 +892,7 @@ class WhatsAppService:
         language_code: str = "en_US",
         components: list[dict] | None = None,
         conversation_id: str | None = None,
+        preview_text: str | None = None,
     ) -> dict[str, Any]:
         """Send an approved Meta template message (allowed outside 24h window when opt-in consent exists)."""
         lead = (await self.db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
@@ -947,7 +951,7 @@ class WhatsAppService:
             message_type="template",
             from_number=self.settings.WHATSAPP_BUSINESS_NUMBER or self.settings.WHATSAPP_PHONE_NUMBER_ID,
             to_number=f"+{to_num}",
-            text_body=f"[Template: {template_name}]",
+            text_body=preview_text or f"[Template: {template_name}]",
             template_name=template_name,
             status="sent",
             sent_by="HUMAN",
@@ -1061,6 +1065,23 @@ class WhatsAppService:
             await self.db.commit()
 
         return {"success": True, "emoji": emoji}
+
+    async def get_phone_quality_rating(self) -> str:
+        """Query Meta Graph API for the registered phone number's current quality_rating (GREEN/YELLOW/RED)."""
+        if not self.settings.WHATSAPP_PHONE_NUMBER_ID or not self.settings.WHATSAPP_ACCESS_TOKEN:
+            return "UNKNOWN"
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(
+                    f"{self._graph_base()}/{self.settings.WHATSAPP_PHONE_NUMBER_ID}",
+                    headers={"Authorization": f"Bearer {self.settings.WHATSAPP_ACCESS_TOKEN}"},
+                    params={"fields": "quality_rating"},
+                )
+                if resp.status_code == 200:
+                    return str(resp.json().get("quality_rating") or "UNKNOWN").upper()
+        except Exception as e:
+            logger.warning(f"Failed fetching Meta phone quality_rating: {e}")
+        return "UNKNOWN"
 
     async def list_templates(self) -> list[dict[str, Any]]:
         if not self.settings.WHATSAPP_WABA_ID or not self.settings.WHATSAPP_ACCESS_TOKEN:

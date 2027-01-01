@@ -29,6 +29,7 @@ from .tasks.autopilot import (
     telegram_bot_listener_loop,
 )
 from .tasks.social_collab import auto_discover_social_leads, auto_drip_social_outreach
+from .tasks.whatsapp_outreach import auto_drip_whatsapp_outreach
 
 
 logging.basicConfig(
@@ -187,6 +188,7 @@ class WorkerSettings:
         send_daily_lead_report,
         auto_discover_social_leads,
         auto_drip_social_outreach,
+        auto_drip_whatsapp_outreach,
     ]
     cron_jobs = [
         cron(process_analytics, minute={0, 15, 30, 45}),
@@ -196,6 +198,7 @@ class WorkerSettings:
         cron(send_daily_lead_report, hour=19, minute=0),
         cron(auto_discover_social_leads, minute={22, 52}),
         cron(auto_drip_social_outreach, minute={18, 38, 58}),
+        cron(auto_drip_whatsapp_outreach, minute={11, 29, 47}),
     ]
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)
 

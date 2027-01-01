@@ -97,6 +97,61 @@ class TestAISalesAgentAndGuardrails(unittest.TestCase):
         self.assertNotIn("<html>", parsed["text"])
         self.assertIn("Hello Joshua,", parsed["text"])
 
+    def test_whatsapp_outreach_opt_out_keywords(self):
+        from app.services.whatsapp_service import OPT_OUT_KEYWORDS
+        self.assertIn("stop messages", OPT_OUT_KEYWORDS)
+        self.assertIn("stop promotions", OPT_OUT_KEYWORDS)
+        self.assertIn("not interested", OPT_OUT_KEYWORDS)
+
+    def test_whatsapp_anti_ban_safety_gates_and_template_builder(self):
+        worker_dir = ROOT / "apps" / "worker"
+        if not (worker_dir / "worker").exists():
+            self.skipTest("Worker source directory not mounted in API test container")
+        if str(worker_dir) not in sys.path:
+            sys.path.insert(0, str(worker_dir))
+        from worker.tasks.whatsapp_outreach import (
+            build_template_components,
+            evaluate_wa_safety_gate,
+            is_within_wa_sending_window,
+        )
+
+        # Safety gate allows healthy green sends
+        ok, reason = evaluate_wa_safety_gate(0, 12, 0, 4, False, "GREEN", 0)
+        self.assertTrue(ok)
+        self.assertEqual(reason, "ok")
+
+        # Blocks on YELLOW/RED quality rating
+        ok_q, reason_q = evaluate_wa_safety_gate(0, 12, 0, 4, False, "YELLOW", 0)
+        self.assertFalse(ok_q)
+        self.assertIn("quality_not_green", reason_q)
+
+        # Blocks on daily cap, batch rest, cooldown, and 3 consecutive errors
+        self.assertFalse(evaluate_wa_safety_gate(12, 12, 0, 4, False, "GREEN", 0)[0])
+        self.assertFalse(evaluate_wa_safety_gate(4, 12, 4, 4, False, "GREEN", 0)[0])
+        self.assertFalse(evaluate_wa_safety_gate(4, 12, 0, 4, True, "GREEN", 0)[0])
+        self.assertFalse(evaluate_wa_safety_gate(0, 12, 0, 4, False, "GREEN", 3)[0])
+
+        # Business hours window (Mon 10:00 UTC allowed, Sat 10:00 UTC blocked, Mon 22:00 UTC blocked)
+        self.assertTrue(is_within_wa_sending_window(datetime(2027, 1, 4, 10, 0, tzinfo=timezone.utc)))
+        self.assertFalse(is_within_wa_sending_window(datetime(2027, 1, 2, 10, 0, tzinfo=timezone.utc)))
+        self.assertFalse(is_within_wa_sending_window(datetime(2027, 1, 4, 22, 0, tzinfo=timezone.utc)))
+
+        # Numbered template {{1}}
+        comps_num, prev_num = build_template_components(
+            {"components": [{"type": "BODY", "text": "Hi, just curious — are you the owner of {{1}} by any chance?"}]},
+            "Nok Bistro",
+        )
+        self.assertEqual(comps_num[0]["parameters"][0]["text"], "Nok Bistro")
+        self.assertIn("Nok Bistro", prev_num)
+
+        # Named template {{business_name}}
+        comps_named, prev_named = build_template_components(
+            {"components": [{"type": "BODY", "text": "Hi, just curious — are you the owner of {{business_name}} by any chance?"}]},
+            "Lagos Grill",
+        )
+        self.assertEqual(comps_named[0]["parameters"][0]["parameter_name"], "business_name")
+        self.assertIn("Lagos Grill", prev_named)
+
 
 class TestWhatsAppAndCallingEligibility(unittest.TestCase):
     def test_meta_hmac_signature_and_phone_normalization(self):

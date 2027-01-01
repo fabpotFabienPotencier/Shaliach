@@ -248,6 +248,11 @@ async def init_db() -> None:
                 "ai_voice_auto_answer": "false",
                 "followup_delay_days": "3",
                 "followup_max_attempts": "3",
+                "wa_outreach_enabled": "false",
+                "wa_opener_template_name": "fixhubtech_intro_v1",
+                "wa_daily_limit": "12",
+                "wa_batch_size": "4",
+                "wa_rest_minutes": "90",
             }
             async with async_session_factory() as session:
                 added_p2 = 0
