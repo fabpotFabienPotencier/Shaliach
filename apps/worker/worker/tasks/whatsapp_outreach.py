@@ -109,6 +109,7 @@ def build_template_components(template_obj: dict[str, Any], business_name: str) 
 async def _load_wa_outreach_config(db) -> dict[str, Any]:
     keys = [
         "wa_outreach_enabled",
+        "wa_require_explicit_consent",
         "wa_opener_template_name",
         "wa_daily_limit",
         "wa_batch_size",
@@ -125,6 +126,7 @@ async def _load_wa_outreach_config(db) -> dict[str, Any]:
 
     return {
         "enabled": str(cfg.get("wa_outreach_enabled") or "false").lower() == "true",
+        "require_consent": str(cfg.get("wa_require_explicit_consent") or "true").lower() != "false",
         "template_name": str(cfg.get("wa_opener_template_name") or "fixhubtech_intro_v1").strip(),
         "daily_limit": _int(cfg.get("wa_daily_limit"), 12, 1, 200),
         "batch_size": _int(cfg.get("wa_batch_size"), 4, 1, 20),
@@ -196,39 +198,55 @@ async def auto_drip_whatsapp_outreach(ctx: dict) -> dict[str, Any]:
         if not approved_tpl:
             return {"status": "template_not_approved", "templateName": cfg["template_name"]}
 
-        # Select 1 highest-scoring, consented, uncontacted lead with a WhatsApp/phone number
-        stmt = (
-            select(Lead)
-            .join(
-                ChannelConsent,
-                and_(
-                    ChannelConsent.lead_id == Lead.id,
-                    ChannelConsent.channel == ChannelType.WHATSAPP.value,
-                    ChannelConsent.consent_status == "GRANTED",
-                ),
+        # Select 1 highest-scoring, uncontacted, non-suppressed lead with a WhatsApp/phone number.
+        # Respects wa_require_explicit_consent (default ON). Never messages REVOKED contacts.
+        revoked_ids = select(ChannelConsent.lead_id).where(
+            and_(
+                ChannelConsent.channel == ChannelType.WHATSAPP.value,
+                ChannelConsent.consent_status == "REVOKED",
             )
-            .where(
-                and_(
-                    or_(Lead.whatsapp_number.is_not(None), Lead.phone.is_not(None)),
-                    Lead.validation_status != ValidationStatus.SUPPRESSED.value,
-                    Lead.crm_status.in_([
-                        CrmStatus.IMPORTED.value,
-                        CrmStatus.RESEARCHED.value,
-                        CrmStatus.QUALIFIED.value,
-                        CrmStatus.OUTREACH_ELIGIBLE.value,
-                    ]),
-                    or_(Lead.priority.is_(None), Lead.priority != "NOT_ELIGIBLE"),
-                    Lead.last_contacted_at.is_(None),
-                    ~Lead.id.in_(select(EmailMessage.lead_id)),
-                    ~Lead.id.in_(select(WhatsAppMessage.lead_id)),
-                )
-            )
-            .order_by(Lead.lead_score.desc().nullslast(), Lead.created_at.asc())
-            .limit(1)
         )
+        base_filters = [
+            or_(Lead.whatsapp_number.is_not(None), Lead.phone.is_not(None)),
+            Lead.validation_status != ValidationStatus.SUPPRESSED.value,
+            Lead.crm_status.in_([
+                CrmStatus.IMPORTED.value,
+                CrmStatus.RESEARCHED.value,
+                CrmStatus.QUALIFIED.value,
+                CrmStatus.OUTREACH_ELIGIBLE.value,
+            ]),
+            or_(Lead.priority.is_(None), Lead.priority != "NOT_ELIGIBLE"),
+            Lead.last_contacted_at.is_(None),
+            ~Lead.id.in_(revoked_ids),
+            ~Lead.id.in_(select(EmailMessage.lead_id)),
+            ~Lead.id.in_(select(WhatsAppMessage.lead_id)),
+        ]
+
+        if cfg["require_consent"]:
+            stmt = (
+                select(Lead)
+                .join(
+                    ChannelConsent,
+                    and_(
+                        ChannelConsent.lead_id == Lead.id,
+                        ChannelConsent.channel == ChannelType.WHATSAPP.value,
+                        ChannelConsent.consent_status == "GRANTED",
+                    ),
+                )
+                .where(and_(*base_filters))
+                .order_by(Lead.lead_score.desc().nullslast(), Lead.created_at.asc())
+                .limit(1)
+            )
+        else:
+            stmt = (
+                select(Lead)
+                .where(and_(*base_filters))
+                .order_by(Lead.lead_score.desc().nullslast(), Lead.created_at.asc())
+                .limit(1)
+            )
         lead = (await db.execute(stmt)).scalar_one_or_none()
         if not lead:
-            return {"status": "no_eligible_consented_leads"}
+            return {"status": "no_eligible_consented_leads" if cfg["require_consent"] else "no_eligible_leads"}
 
         # Double-check email suppression if email exists
         if lead.normalized_email:
@@ -253,6 +271,7 @@ async def auto_drip_whatsapp_outreach(ctx: dict) -> dict[str, Any]:
                 language_code=language_code,
                 components=components or None,
                 preview_text=preview_text,
+                require_consent=cfg["require_consent"],
             )
             lead.crm_status = CrmStatus.CONTACTED.value
             lead.last_contacted_at = datetime.now(timezone.utc)

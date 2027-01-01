@@ -249,6 +249,7 @@ async def init_db() -> None:
                 "followup_delay_days": "3",
                 "followup_max_attempts": "3",
                 "wa_outreach_enabled": "false",
+                "wa_require_explicit_consent": "true",
                 "wa_opener_template_name": "fixhubtech_intro_v1",
                 "wa_daily_limit": "12",
                 "wa_batch_size": "4",

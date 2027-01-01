@@ -905,7 +905,7 @@ export default function SettingsPage() {
                     <div>
                       <div className="font-semibold">Anti-Ban Template Outreach Drip</div>
                       <div className="text-[11px] text-muted-foreground">
-                        Sends approved WhatsApp opener templates only to consented leads, with batch rest &amp; GREEN quality circuit breaker.
+                        Sends approved WhatsApp opener templates with batch rest &amp; GREEN quality circuit breaker.
                       </div>
                     </div>
                     <input
@@ -914,6 +914,25 @@ export default function SettingsPage() {
                       onChange={(e) =>
                         toggleSystemSettingMutation.mutate({
                           key: 'wa_outreach_enabled',
+                          value: e.target.checked ? 'true' : 'false',
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between p-3 rounded-lg border border-amber-500/40 bg-amber-500/5 cursor-pointer">
+                    <div className="pr-3">
+                      <div className="font-semibold">Require Explicit Opt-In Consent</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        ON (Recommended): only messages leads marked GRANTED. OFF: messages discovered WhatsApp/phone leads directly (higher Meta block/ban risk; STOP &amp; REVOKED leads stay blocked).
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={String(sysSettings?.wa_require_explicit_consent ?? 'true') !== 'false'}
+                      onChange={(e) =>
+                        toggleSystemSettingMutation.mutate({
+                          key: 'wa_require_explicit_consent',
                           value: e.target.checked ? 'true' : 'false',
                         })
                       }

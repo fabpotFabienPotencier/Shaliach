@@ -893,8 +893,9 @@ class WhatsAppService:
         components: list[dict] | None = None,
         conversation_id: str | None = None,
         preview_text: str | None = None,
+        require_consent: bool = True,
     ) -> dict[str, Any]:
-        """Send an approved Meta template message (allowed outside 24h window when opt-in consent exists)."""
+        """Send an approved Meta template message (allowed outside 24h window)."""
         lead = (await self.db.execute(select(Lead).where(Lead.id == lead_id))).scalar_one_or_none()
         if not lead:
             raise NotFoundError("Lead", lead_id)
@@ -907,7 +908,9 @@ class WhatsAppService:
                 )
             )
         ).scalar_one_or_none()
-        if not consent or consent.consent_status != "GRANTED":
+        if consent and consent.consent_status == "REVOKED":
+            raise ValidationError("Contact opted out / revoked WhatsApp consent.")
+        if require_consent and (not consent or consent.consent_status != "GRANTED"):
             raise ValidationError(
                 "WhatsApp opt-in consent (GRANTED) must be recorded before sending a business-initiated template message."
             )
