@@ -31,7 +31,8 @@ DISCOUNT_MENTION_REGEX = re.compile(r"(\d{1,2})\s*%\s*(?:off|discount)", re.IGNO
 
 HUMAN_REQUEST_KEYWORDS = (
     "speak to a human", "talk to a human", "real person", "speak with joshua",
-    "talk to joshua", "call me", "human agent", "speak to someone", "founder",
+    "speak to joshua", "talk to joshua", "talk with joshua", "speak directly",
+    "call me", "human agent", "speak to someone", "talk to someone", "founder",
 )
 
 READY_TO_PAY_KEYWORDS = (
