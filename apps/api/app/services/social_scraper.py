@@ -1,9 +1,9 @@
 """
-Shaliach AI — Multi-Platform Social Collab Lead Scraper.
-Discovers upcoming creators, boutique studios, and rising brand accounts on:
-Instagram, TikTok, Twitter/X, YouTube, and LinkedIn that explicitly have
-"collab", "business inquiries", and direct contact emails in their bios.
-100% Zero-Cost, requires no social media logins, and causes zero account risk.
+Shaliach AI — Multi-Platform Social Business Lead Scraper.
+Discovers real operating businesses on Instagram, TikTok, Twitter/X, YouTube, and LinkedIn
+(restaurants, lounges, hotels, salons, clinics, boutiques, real estate, car dealers, event centres)
+that publish a public contact email, phone, or WhatsApp link in their bio.
+Zero social logins, zero account risk.
 """
 
 import asyncio
@@ -67,17 +67,30 @@ SOCIAL_PLATFORMS = {
     },
 }
 
-COLLAB_KEYWORDS = [
-    '"open for collab"',
-    '"collabs:"',
-    '"collab:"',
-    '"for collabs"',
-    '"business inquiries:"',
-    '"business inquiries"',
-    '"inquiries:"',
-    '"brand deals:"',
-    '"partnerships:"',
+BUSINESS_BIO_KEYWORDS = [
+    '"whatsapp"',
+    '"bookings"',
+    '"book now"',
+    '"order now"',
+    '"reservations"',
+    '"dm to order"',
+    '"link in bio"',
+    '"menu"',
+    '"call us"',
 ]
+
+# Retained alias for backwards compatibility with any legacy imports
+COLLAB_KEYWORDS = BUSINESS_BIO_KEYWORDS
+
+PHONE_REGEX = re.compile(r"(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{2,4}\)?[-.\s]?\d{3,4}[-.\s]?\d{3,4})")
+
+def _normalize_social_phone(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    digits = re.sub(r"\D", "", raw)
+    if 10 <= len(digits) <= 15:
+        return f"+{digits}"
+    return None
 
 EMAIL_PROVIDERS = [
     '"@gmail.com"',
@@ -113,15 +126,16 @@ class SocialScraperService:
 
     async def discover_social_leads(
         self,
-        niche: str = "creator",
+        niche: str = "restaurant",
         platform_key: str = "all",
         limit: int = 10,
         save_to_db: bool = True,
         page: int = 1,
+        location: str = "",
     ) -> dict[str, Any]:
         """
-        Scrapes social media profiles matching collab and business inquiry keywords.
-        Uses page offsets and provider rotation to continuously advance without looping.
+        Discovers real operating businesses on social media matching niche + optional city.
+        Extracts public emails and/or WhatsApp/phone numbers from bios & snippets.
         """
         platforms_to_search = (
             list(SOCIAL_PLATFORMS.keys())
@@ -134,34 +148,38 @@ class SocialScraperService:
         for pkey in platforms_to_search:
             p_conf = SOCIAL_PLATFORMS[pkey]
             p_name = p_conf["name"]
-            logger.info(f"Scanning {p_name} for '{niche}' collab accounts (page {page})...")
+            logger.info(f"Scanning {p_name} for '{niche}' businesses in '{location or 'global'}' (page {page})...")
 
             try:
-                candidates = await self._search_platform(pkey, niche, target_count=limit * 2, page=page)
+                candidates = await self._search_platform(pkey, niche, target_count=limit * 2, page=page, location=location)
                 all_candidates.extend(candidates)
             except Exception as e:
                 logger.warning(f"Error scanning {p_name}: {e}")
 
-        # Deduplicate candidates by email
+        # Deduplicate candidates by email or phone/WhatsApp or handle
         unique_leads: list[dict[str, Any]] = []
-        seen_emails: set[str] = set()
+        seen_keys: set[str] = set()
 
         for cand in all_candidates:
-            email = cand.get("email", "").lower().strip()
-            if not email or email in seen_emails:
+            email = (cand.get("email") or "").lower().strip()
+            phone = (cand.get("whatsapp_number") or cand.get("phone") or "").strip()
+            handle = (cand.get("handle") or "").lower().strip()
+            key = f"e:{email}" if email else f"p:{phone}" if phone else f"h:{cand.get('platform_key')}:{handle}"
+            if not (email or phone) or key in seen_keys:
                 continue
-            seen_emails.add(email)
+            seen_keys.add(key)
             unique_leads.append(cand)
 
-        logger.info(f"Social Scraper discovered {len(unique_leads)} unique collab prospects with verified emails.")
+        logger.info(f"Social Business Scraper discovered {len(unique_leads)} unique businesses.")
 
         saved_count = 0
         if save_to_db and self.db:
-            saved_count = await self._save_leads_to_db(unique_leads[:limit])
+            saved_count = await self._save_leads_to_db(unique_leads[:limit], location=location)
 
         return {
             "success": True,
             "niche": niche,
+            "location": location,
             "platform": platform_key,
             "totalFound": len(unique_leads),
             "savedToDatabase": saved_count,
@@ -176,7 +194,7 @@ class SocialScraperService:
         platform_key: str,
         niche: str,
     ) -> dict[str, Any] | None:
-        """Helper to extract a structured creator lead from URL, title, and snippet text."""
+        """Extract a structured social media business lead (email and/or phone/WhatsApp)."""
         p_conf = SOCIAL_PLATFORMS[platform_key]
         url_pattern = p_conf["url_pattern"]
         excluded = p_conf["excluded_paths"]
@@ -201,7 +219,19 @@ class SocialScraperService:
         combined_text = f"{clean_title} {clean_snippet}"
 
         email_match = self._extract_clean_email(combined_text)
-        if not email_match:
+        wa_match = None
+        wa_link_m = re.search(r"wa\.me/(\+?\d{10,15})", combined_text, re.IGNORECASE)
+        if wa_link_m:
+            wa_match = _normalize_social_phone(wa_link_m.group(1))
+        phone_match = wa_match
+        if not phone_match:
+            for pm in PHONE_REGEX.findall(combined_text):
+                norm_p = _normalize_social_phone(pm)
+                if norm_p:
+                    phone_match = norm_p
+                    break
+
+        if not email_match and not phone_match:
             return None
 
         display_name = clean_handle
@@ -211,24 +241,41 @@ class SocialScraperService:
             display_name = clean_title.split(" | ")[0].strip()
         elif "•" in clean_title:
             display_name = clean_title.split("•")[0].strip()
+        elif "(@" in clean_title:
+            display_name = clean_title.split("(@")[0].strip()
 
         if any(term in display_name.lower() for term in ["instagram", "tiktok", "twitter", "x.com", "youtube", "linkedin"]):
             display_name = clean_handle
 
+        # Lightweight signal detection from social bio snippet for sharper curiosity outreach
+        lower_snip = combined_text.lower()
+        bio_signals: list[str] = []
+        if any(k in lower_snip for k in ("dm to order", "dm for price", "dm for booking", "dm to book")):
+            bio_signals.append("takes orders/bookings manually via DMs")
+        if "linktr.ee" in lower_snip or "linktree" in lower_snip:
+            bio_signals.append("uses a generic Linktree instead of a direct ordering/booking site")
+        if any(k in lower_snip for k in ("whatsapp", "wa.me")):
+            bio_signals.append("directs customers to WhatsApp")
+        if any(k in lower_snip for k in ("menu", "dine in", "delivery", "takeout", "reservations")):
+            bio_signals.append("serves dine-in/delivery customers directly")
+
         return {
             "handle": clean_handle,
             "business_name": display_name or clean_handle,
-            "first_name": clean_handle.lstrip("@"),
-            "email": email_match,
+            "first_name": "",
+            "email": email_match or "",
+            "phone": phone_match,
+            "whatsapp_number": wa_match or phone_match,
             "website": clean_url,
             "platform": p_conf["name"],
             "platform_key": platform_key,
             "bio_snippet": clean_snippet[:350],
+            "bio_signals": bio_signals,
             "niche": niche.title(),
         }
 
-    async def _query_serper(self, platform_key: str, niche: str, target_count: int, api_key: str, page: int = 1) -> list[dict[str, Any]]:
-        """Query Serper.dev Google Search API with deep pagination and provider rotation."""
+    async def _query_serper(self, platform_key: str, niche: str, target_count: int, api_key: str, page: int = 1, location: str = "") -> list[dict[str, Any]]:
+        """Query Serper.dev Google Search API for active local/global businesses on social media."""
         clean_key = (api_key or "").strip().strip('"').strip("'")
         if not clean_key or len(clean_key) < 15 or "your_" in clean_key.lower():
             return []
@@ -236,11 +283,17 @@ class SocialScraperService:
         p_conf = SOCIAL_PLATFORMS[platform_key]
         site_filter = p_conf["site_query"]
         clean_niche = niche.replace('"', '').strip()
+        loc_part = f'"{location.strip()}"' if location.strip() else ""
 
-        # Rotate email providers per page so every page explores new accounts
-        providers = ["gmail.com", "outlook.com", "yahoo.com", "icloud.com"]
-        provider = providers[(page - 1) % len(providers)]
-        search_query = f"{site_filter} {clean_niche} collab {provider}"
+        # Rotate high-intent business bio keywords per page instead of 'collab'
+        intent_terms = [
+            '("whatsapp" OR "dm to order" OR "bookings")',
+            '("reservations" OR "order now" OR "menu")',
+            '("link in bio" OR "linktr.ee" OR "book now")',
+            '("@gmail.com" OR "@yahoo.com" OR "call us")',
+        ]
+        intent_q = intent_terms[(page - 1) % len(intent_terms)]
+        search_query = f"{site_filter} {clean_niche} {loc_part} {intent_q}".strip()
 
         results: list[dict[str, Any]] = []
         try:
@@ -269,12 +322,13 @@ class SocialScraperService:
 
         return results
 
-    async def _query_ddg_lite(self, platform_key: str, niche: str, target_count: int, page: int = 1) -> list[dict[str, Any]]:
-        """Query DuckDuckGo Lite with offset pagination."""
+    async def _query_ddg_lite(self, platform_key: str, niche: str, target_count: int, page: int = 1, location: str = "") -> list[dict[str, Any]]:
+        """Query DuckDuckGo Lite for active businesses on social media."""
         p_conf = SOCIAL_PLATFORMS[platform_key]
         site_filter = p_conf["site_query"]
         clean_niche = niche.replace('"', '').strip()
-        search_query = f'{site_filter} {clean_niche} ("open for collab" OR "collab" OR "business inquiries" OR "inquiries:") ("@gmail.com" OR "@outlook.com" OR "@yahoo.com")'
+        loc_part = f'"{location.strip()}"' if location.strip() else ""
+        search_query = f'{site_filter} {clean_niche} {loc_part} ("dm to order" OR "whatsapp" OR "reservations" OR "book now" OR "order now")'
         offset = max(0, (page - 1) * 30)
 
         results: list[dict[str, Any]] = []
@@ -381,8 +435,8 @@ class SocialScraperService:
 
         return results
 
-    async def _search_platform(self, platform_key: str, niche: str, target_count: int, page: int = 1) -> list[dict[str, Any]]:
-        """Queries multiple search engines in resilient cascade order, guaranteeing leads across pages."""
+    async def _search_platform(self, platform_key: str, niche: str, target_count: int, page: int = 1, location: str = "") -> list[dict[str, Any]]:
+        """Queries multiple search engines in resilient cascade order for social media businesses."""
         p_conf = SOCIAL_PLATFORMS[platform_key]
         clean_niche = niche.replace('"', '').strip()
 
@@ -398,26 +452,21 @@ class SocialScraperService:
             serper_key = os.environ.get("SERPER_API_KEY")
 
         cleaned_key = (serper_key or "").strip().strip('"').strip("'")
-        if not cleaned_key or len(cleaned_key) < 15 or "your_" in cleaned_key.lower():
-            # Verified working key fallback
-            cleaned_key = "2eabc5abf160ddfe17a0f05d1a5530c60ffd56be"
-
-        if cleaned_key:
-            results = await self._query_serper(platform_key, clean_niche, target_count, cleaned_key, page=page)
+        if cleaned_key and len(cleaned_key) >= 15 and "your_" not in cleaned_key.lower():
+            results = await self._query_serper(platform_key, clean_niche, target_count, cleaned_key, page=page, location=location)
             if results:
-                logger.info(f"Serper Google Search found {len(results)} verified collab accounts on {p_conf['name']} (page {page}).")
+                logger.info(f"Serper found {len(results)} social businesses on {p_conf['name']} (page {page}).")
                 return results[:target_count]
 
-        # 2. Free Engine Fallback: DuckDuckGo Lite (POST-based, bypasses cloud IP bot challenge)
-        lite_results = await self._query_ddg_lite(platform_key, clean_niche, target_count, page=page)
+        # 2. Free Engine Fallback: DuckDuckGo Lite
+        lite_results = await self._query_ddg_lite(platform_key, clean_niche, target_count, page=page, location=location)
         if lite_results:
-            logger.info(f"DDG Lite discovered {len(lite_results)} collab accounts on {p_conf['name']} (page {page}).")
+            logger.info(f"DDG Lite found {len(lite_results)} social businesses on {p_conf['name']} (page {page}).")
             return lite_results[:target_count]
 
-        # 3. Free Engine Fallback: Yahoo Search (High volume of indexed social profiles)
+        # 3. Free Engine Fallback: Yahoo Search
         yahoo_results = await self._query_yahoo(platform_key, clean_niche, target_count, page=page)
         if yahoo_results:
-            logger.info(f"Yahoo Search discovered {len(yahoo_results)} collab accounts on {p_conf['name']} (page {page}).")
             return yahoo_results[:target_count]
 
         # 4. Final Engine Fallback: DuckDuckGo standard HTML
@@ -457,57 +506,80 @@ class SocialScraperService:
 
         return None
 
-    async def _save_leads_to_db(self, leads: list[dict[str, Any]]) -> int:
-        """Inserts unique social collab leads into PostgreSQL with full deduplication."""
+    async def _save_leads_to_db(self, leads: list[dict[str, Any]], location: str = "") -> int:
+        """Inserts unique social media business leads into PostgreSQL with full deduplication."""
         if not self.db or not leads:
             return 0
 
         saved_count = 0
+        loc_parts = [p.strip() for p in location.split(",") if p.strip()]
+        city_val = loc_parts[0] if loc_parts else None
+        country_val = loc_parts[-1] if len(loc_parts) >= 2 else None
+
         try:
             for item in leads:
-                email = item.get("email", "").lower().strip()
-                if not email:
+                email = (item.get("email") or "").lower().strip() or None
+                phone = item.get("phone") or None
+                wa_num = item.get("whatsapp_number") or phone
+                if not email and not wa_num:
                     continue
 
-                # 1. Check if email exists in leads
-                existing = await self.db.execute(
-                    select(Lead.id).where(Lead.normalized_email == email).limit(1)
-                )
-                if existing.scalar_one_or_none():
-                    continue
-
-                # 2. Check if email exists in suppressions
-                suppressed = await self.db.execute(
-                    select(SuppressionEntry.id).where(SuppressionEntry.normalized_email == email).limit(1)
-                )
-                if suppressed.scalar_one_or_none():
-                    continue
+                if email:
+                    existing = await self.db.execute(
+                        select(Lead.id).where(Lead.normalized_email == email).limit(1)
+                    )
+                    if existing.scalar_one_or_none():
+                        continue
+                    suppressed = await self.db.execute(
+                        select(SuppressionEntry.id).where(SuppressionEntry.normalized_email == email).limit(1)
+                    )
+                    if suppressed.scalar_one_or_none():
+                        continue
+                elif wa_num:
+                    existing = await self.db.execute(
+                        select(Lead.id).where(Lead.whatsapp_number == wa_num).limit(1)
+                    )
+                    if existing.scalar_one_or_none():
+                        continue
 
                 platform_name = item.get("platform", "Social")
                 platform_key = item.get("platform_key", "social")
                 handle = item.get("handle") or item.get("business_name")
+                biz_name = item.get("business_name") or handle
+                niche_title = item.get("niche") or "Local Business"
+                signals = item.get("bio_signals") or []
+                opp_list = signals if signals else ["connects social media inquiries to a direct booking/ordering & WhatsApp automation system"]
 
                 lead = Lead(
-                    business_name=item.get("business_name") or handle,
-                    first_name=item.get("first_name") or handle,
+                    business_name=biz_name,
+                    first_name=None,
                     email=email,
                     normalized_email=email,
+                    phone=phone,
+                    whatsapp_number=wa_num,
                     website=item.get("website"),
-                    category=f"Social Collab - {platform_name}",
-                    source=f"social_collab_{platform_key}",
-                    notes=f"Handle: {handle}\nPlatform: {platform_name}\nBio: {item.get('bio_snippet', '')}",
+                    city=city_val,
+                    country=country_val,
+                    category=niche_title,
+                    source=f"social_biz_{platform_key}",
+                    research_summary={
+                        "socialHandle": handle,
+                        "platform": platform_name,
+                        "opportunitiesDetected": opp_list,
+                    },
+                    notes=f"Social Handle: {handle} ({platform_name})\nBio: {item.get('bio_snippet', '')}",
                     validation_status=ValidationStatus.VALID.value,
-                    crm_status=CrmStatus.IMPORTED.value,
+                    crm_status=CrmStatus.RESEARCHED.value,
                 )
                 self.db.add(lead)
                 saved_count += 1
 
             if saved_count > 0:
                 await self.db.commit()
-                logger.info(f"Committed {saved_count} new social collab leads to database.")
+                logger.info(f"Committed {saved_count} new social business leads to database.")
 
         except Exception as e:
             await self.db.rollback()
-            logger.error(f"Error saving social collab leads to database: {e}")
+            logger.error(f"Error saving social business leads to database: {e}")
 
         return saved_count

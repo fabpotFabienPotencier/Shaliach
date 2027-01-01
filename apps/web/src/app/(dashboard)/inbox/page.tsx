@@ -262,7 +262,38 @@ export default function InboxPage() {
   // Scroll management
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+
+  // Close open popovers/menus on Escape key & quick search shortcut (Cmd/Ctrl+K)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowNewMenu(false);
+        setShowAttachMenu(false);
+        setShowEmojiPicker(false);
+        setReactingMessageId(null);
+        setMobileProfileOpen(false);
+        setLightboxImageUrl(null);
+        setShowThreadSearch(false);
+        setThreadSearchQuery('');
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Auto-resize composer textarea cleanly up to 120px
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+  }, [replyBody]);
 
   // Voice Note Recording State
   const [isRecording, setIsRecording] = useState(false);
@@ -870,6 +901,10 @@ export default function InboxPage() {
   };
 
   const allConversations = conversationsData?.items || [];
+  const totalUnreadCount = useMemo(
+    () => allConversations.reduce((sum: number, c: any) => sum + (c.unreadCount > 0 ? 1 : 0), 0),
+    [allConversations]
+  );
   const filteredConversations = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     return allConversations.filter((c: any) => {
@@ -1183,7 +1218,14 @@ export default function InboxPage() {
         {/* Clean Sidebar Top Header */}
         <div className="px-3.5 py-2.5 border-b bg-muted/20 space-y-2.5 shrink-0">
           <div className="flex items-center justify-between gap-2">
-            <h1 className="text-base font-bold tracking-tight text-foreground">Chats & Inbox</h1>
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-base font-bold tracking-tight text-foreground truncate">Chats & Inbox</h1>
+              {totalUnreadCount > 0 && (
+                <span className="h-5 min-w-5 px-1.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                  {totalUnreadCount}
+                </span>
+              )}
+            </div>
 
             <div className="flex items-center gap-1.5 relative">
               <button
@@ -1272,11 +1314,22 @@ export default function InboxPage() {
           <div className="relative">
             <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
             <Input
+              ref={searchInputRef}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search name, phone, email..."
-              className="pl-8 h-8 text-xs rounded-lg bg-background"
+              placeholder="Search name, phone, email... (Ctrl+K)"
+              className="pl-8 pr-7 h-8 text-xs rounded-lg bg-background"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-2 text-muted-foreground hover:text-foreground"
+                aria-label="Clear search"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
           {/* View Filter Chips */}
@@ -2180,6 +2233,7 @@ export default function InboxPage() {
                   </button>
 
                   <Textarea
+                    ref={composerRef}
                     value={replyBody}
                     onChange={(e) => setReplyBody(e.target.value)}
                     onKeyDown={(e) => {

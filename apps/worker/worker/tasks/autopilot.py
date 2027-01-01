@@ -316,7 +316,7 @@ async def auto_drip_outreach(ctx: dict) -> dict:
                     ]),
                     or_(Lead.priority.is_(None), Lead.priority != "NOT_ELIGIBLE"),
                     Lead.last_contacted_at.is_(None),
-                    or_(Lead.source.is_(None), ~Lead.source.like("social_collab_%")),
+                    or_(Lead.source.is_(None), ~Lead.source.like("social_collab_%"), ~Lead.source.like("social_biz_%")),
                 )
             )
             .order_by(Lead.lead_score.desc().nullslast(), Lead.created_at.desc())
@@ -355,18 +355,23 @@ async def auto_drip_outreach(ctx: dict) -> dict:
                 f"Best regards,\nJoshua Caleb\nFixhubtech"
             )
         else:
+            research = lead.research_summary or {}
+            opps = research.get("opportunitiesDetected") or []
+            observed_gap = opps[0] if opps else ""
+            gap_clause = f"Observed gap: {observed_gap}. " if observed_gap else ""
             prompt = (
-                f"Write a very short curiosity-first 1-to-1 cold email to {biz_name} ({niche} in {city_loc or 'your area'}). "
-                f"Sender is Joshua Caleb (FixHubTech). "
-                f"MUST start with or center around this exact curiosity opener: '{opening_line}'. "
-                f"Do NOT pitch services heavily in the first message — create curiosity first so the owner confirms and replies. "
-                f"Keep it under 45 words. No corporate jargon, no invented claims."
+                f"Write a genuinely human, ultra-short curiosity-first cold email (under 40 words!) to the owner of {biz_name} ({niche} in {city_loc or 'their area'}). "
+                f"Sender is Joshua Caleb. {gap_clause}"
+                f"MUST feel like a quick 1-to-1 text from a real person — start with '{opening_line}'. "
+                f"STRICTLY FORBIDDEN: pitching services, mentioning 'AI', 'web design packages', 'digital presence', or generic clichés like 'attract more customers'. "
+                f"Goal: get them curious enough to reply 'yes' so we can share the specific website + social/WhatsApp customer-engagement idea."
             )
             fallback_subject = f"Quick question about {biz_name}"
             fallback_body = (
                 f"{opening_line}\n\n"
-                f"I came across {biz_name}{' in ' + city_loc if city_loc else ''} while researching {niche.lower()} businesses and wanted to confirm before sending over a quick idea.\n\n"
-                f"Best,\nJoshua Caleb\nFixHubTech"
+                f"{'I noticed ' + observed_gap.lower() + ' when checking ' + biz_name + '. ' if observed_gap else 'Tried checking ' + biz_name + ' online and noticed one quick thing. '}"
+                f"Wanted to check you're the right person before sharing it.\n\n"
+                f"— Joshua"
             )
 
         try:

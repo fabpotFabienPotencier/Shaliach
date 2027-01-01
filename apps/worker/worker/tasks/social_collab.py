@@ -1,8 +1,8 @@
 """
-Shaliach AI — Multi-Platform Social Collab Autonomous Worker & Drip Engine.
-Finds upcoming creators, studios, and micro-agencies with "collab" emails on:
-Instagram, TikTok, Twitter/X, YouTube, and LinkedIn.
-Executes personalized, non-spammy collaboration outreach and alerts Telegram in real-time.
+Shaliach AI — Multi-Platform Social Business Discovery & Outreach Worker.
+Targets real operating businesses on Instagram, TikTok, Twitter/X, YouTube, and LinkedIn
+(restaurants, lounges, hotels, salons, clinics, real estate, boutiques, car dealers)
+with short, curiosity-first outreach for websites + automated WhatsApp/social customer systems.
 """
 
 import asyncio
@@ -26,28 +26,38 @@ from ..ai_provider import GroqAiProvider
 logger = logging.getLogger("shaliach.worker.social_collab")
 
 SOCIAL_NICHES = [
-    # Commercial Brands & E-Commerce (Active sponsorship & partnership budgets)
-    "apparel brand",
-    "skincare brand",
-    "fitness brand",
-    "lifestyle brand",
-    "specialty coffee brand",
-    "supplement brand",
-    "jewelry brand",
-    "streetwear brand",
-    "beauty cosmetics",
-    "luxury home decor",
-    "sustainable fashion",
-    "organic food beverage",
-    # Media & Creative Production (Commercial clients)
-    "creative production studio",
-    "commercial video production",
-    "podcast network",
-    "influencer agency",
-    "ecommerce founder",
+    # High-cashflow local & global businesses active on social media
+    "restaurant",
+    "fine dining restaurant",
+    "lounge bar",
+    "hotel resort",
+    "private clinic",
+    "dental clinic",
+    "med spa",
+    "beauty salon",
+    "real estate agency",
+    "event center",
+    "luxury boutique",
+    "car dealership",
+    "catering bakery",
+    "fitness gym",
+    "interior design studio",
+    "travel agency",
 ]
 
-PLATFORM_KEYS = ["instagram", "tiktok", "twitter", "youtube", "linkedin"]
+SOCIAL_LOCATIONS = [
+    "Lagos, Nigeria",
+    "Abuja, Nigeria",
+    "Port Harcourt, Nigeria",
+    "Enugu, Nigeria",
+    "London, United Kingdom",
+    "Dubai, United Arab Emirates",
+    "Austin, United States",
+    "Miami, United States",
+    "Toronto, Canada",
+]
+
+PLATFORM_KEYS = ["instagram", "tiktok", "twitter", "linkedin", "youtube"]
 
 
 async def auto_discover_social_leads(ctx: dict) -> dict:
@@ -58,20 +68,21 @@ async def auto_discover_social_leads(ctx: dict) -> dict:
         logger.info("Social collab discovery is paused.")
         return {"status": "paused"}
 
-    # Rotate through platforms and niches
+    # Rotate through platforms, niches, and priority cities
     idx = int(await redis.get("autopilot:social_rotation_idx") or 0)
     platform = PLATFORM_KEYS[idx % len(PLATFORM_KEYS)]
     niche = SOCIAL_NICHES[(idx // len(PLATFORM_KEYS)) % len(SOCIAL_NICHES)]
+    location = SOCIAL_LOCATIONS[(idx // (len(PLATFORM_KEYS) * 2)) % len(SOCIAL_LOCATIONS)]
     await redis.set("autopilot:social_rotation_idx", str(idx + 1))
 
-    # Deep pagination tracking: advance 1 to 8 so we continuously find brand-new leads
-    page_key = f"autopilot:social_page:{platform}:{niche.replace(' ', '_')}"
+    # Deep pagination tracking: advance 1 to 8 so we continuously find brand-new businesses
+    page_key = f"autopilot:social_biz_page:{platform}:{niche.replace(' ', '_')}"
     current_page = int(await redis.get(page_key) or 1)
     if current_page > 8:
         current_page = 1
     await redis.set(page_key, str(current_page + 1))
 
-    logger.info(f"Social Scraper running for platform='{platform}', niche='{niche}', page={current_page}")
+    logger.info(f"Social Business Scraper running for platform='{platform}', niche='{niche}', location='{location}', page={current_page}")
 
     async with async_session_factory() as db:
         scraper = SocialScraperService(db=db)
@@ -81,6 +92,7 @@ async def auto_discover_social_leads(ctx: dict) -> dict:
             limit=8,
             save_to_db=True,
             page=current_page,
+            location=location,
         )
 
         leads = result.get("leads", [])
@@ -132,7 +144,8 @@ async def auto_drip_social_outreach(ctx: dict) -> dict:
             )
             .where(
                 and_(
-                    Lead.source.like("social_collab_%"),
+                    Lead.source.like("social_biz_%"),
+                    Lead.email.is_not(None),
                     Lead.crm_status == CrmStatus.CONTACTED.value,
                     Lead.last_contacted_at <= three_days_ago,
                     Lead.last_contacted_at >= fourteen_days_ago,
@@ -146,11 +159,12 @@ async def auto_drip_social_outreach(ctx: dict) -> dict:
         followup_lead = (await db.execute(follow_up_stmt)).scalar_one_or_none()
 
         if followup_lead:
-            handle = followup_lead.business_name or "@creator"
-            first_name = followup_lead.first_name or handle.lstrip("@")
-            platform_part = (followup_lead.source or "social_collab_instagram").replace("social_collab_", "").title()
+            biz_name = followup_lead.business_name or "your team"
+            platform_part = (followup_lead.source or "social_biz_instagram").replace("social_biz_", "").title()
+            research = followup_lead.research_summary or {}
+            opps = research.get("opportunitiesDetected") or []
+            opp_hint = opps[0] if opps else "turning social media DMs into instant orders & bookings automatically"
 
-            # Find previous email subject to maintain natural conversation thread
             prev_msg_stmt = (
                 select(EmailMessage)
                 .where(and_(EmailMessage.lead_id == followup_lead.id, EmailMessage.is_follow_up == False))
@@ -158,29 +172,28 @@ async def auto_drip_social_outreach(ctx: dict) -> dict:
                 .limit(1)
             )
             prev_msg = (await db.execute(prev_msg_stmt)).scalar_one_or_none()
-            orig_subject = prev_msg.subject if prev_msg else f"Quick question re: collaboration with {handle}"
+            orig_subject = prev_msg.subject if prev_msg else f"Quick question about {biz_name}"
             follow_subject = orig_subject if orig_subject.lower().startswith("re:") else f"Re: {orig_subject}"
 
             ai = GroqAiProvider()
             bump_prompt = (
-                f"Write a friendly, casual 2-sentence follow-up bump to {handle} (a creator/studio on {platform_part}). "
-                f"Sender is {from_name} (FixHubTech / Shaliach AI). "
-                f"Tone: Casual, founder-to-creator peer tone. Under 35 words. Zero corporate jargon. "
-                f"Reference our previous note about getting verified brand sponsorships and partnerships on autopilot instead of waiting on DMs. "
-                f"Ask if they are still open to checking out that quick 60-second walkthrough, or if they are completely covered right now."
+                f"Write a natural, human 2-sentence follow-up email to the owner of {biz_name} (found on {platform_part}). "
+                f"Sender is {from_name} (FixHubTech). Under 40 words. Zero corporate buzzwords, no hard pitch. "
+                f"Reference that we checked out their {platform_part} page and spotted a simple way to handle customer inquiries/bookings automatically ({opp_hint}). "
+                f"Ask if they'd like a quick 30-second idea."
             )
             default_bump = (
-                f"Hi {first_name},\n\n"
-                f"Just floating this back to the top of your inbox in case you were busy shooting content or with client deadlines earlier this week.\n\n"
-                f"Are you still open to checking out that quick 60-second walkthrough on brand deals, or are you all covered right now?\n\n"
-                f"Best,\n{from_name}\nFixHubTech"
+                f"Hi,\n\n"
+                f"Just bumping this quickly — I noticed {biz_name} on {platform_part} {opp_hint}.\n\n"
+                f"Worth sharing a quick idea on turning more of those DMs into booked customers automatically?\n\n"
+                f"— {from_name}"
             )
 
             try:
                 gen_res = await ai.generate_outreach(
-                    prospect_name=first_name,
-                    company_name=handle,
-                    industry="Creator",
+                    prospect_name=biz_name,
+                    company_name=biz_name,
+                    industry=followup_lead.category or "Business",
                     prompt_guidelines=bump_prompt,
                 )
                 bump_text = gen_res.get("textBody") or default_bump
@@ -217,27 +230,28 @@ async def auto_drip_social_outreach(ctx: dict) -> dict:
 
             # Notify Telegram
             tg = get_telegram_service()
-            esc_handle = html.escape(handle)
+            esc_biz = html.escape(biz_name)
             esc_email = html.escape(followup_lead.email)
             esc_platform = html.escape(platform_part)
             await tg.send_message(
-                f"🔁 <b>COLLAB FOLLOW-UP BUMP SENT</b>\n\n"
-                f"👤 <b>Creator:</b> {esc_handle} ({esc_platform})\n"
+                f"🔁 <b>SOCIAL BUSINESS FOLLOW-UP SENT</b>\n\n"
+                f"🏢 <b>Business:</b> {esc_biz} ({esc_platform})\n"
                 f"📧 <b>Email:</b> <code>{esc_email}</code>\n"
                 f"📌 <b>Subject:</b> {html.escape(follow_subject)}\n"
             )
 
-            logger.info(f"Sent social collab follow-up bump to {followup_lead.email} ({handle} on {platform_part})")
-            return {"status": "follow_up_sent", "email": followup_lead.email, "handle": handle, "platform": platform_part}
+            logger.info(f"Sent social business follow-up to {followup_lead.email} ({biz_name} on {platform_part})")
+            return {"status": "follow_up_sent", "email": followup_lead.email, "business": biz_name, "platform": platform_part}
 
-        # 2. If no follow-up is due, proceed with fresh uncontacted social lead
+        # 2. If no follow-up is due, proceed with fresh uncontacted social BUSINESS lead (email required for email drip)
         stmt = (
             select(Lead)
             .where(
                 and_(
-                    Lead.source.like("social_collab_%"),
+                    Lead.source.like("social_biz_%"),
+                    Lead.email.is_not(None),
                     Lead.validation_status.in_([ValidationStatus.VALID.value, ValidationStatus.RISKY.value]),
-                    Lead.crm_status == CrmStatus.IMPORTED.value,
+                    Lead.crm_status.in_([CrmStatus.IMPORTED.value, CrmStatus.RESEARCHED.value, CrmStatus.QUALIFIED.value]),
                     Lead.last_contacted_at.is_(None),
                 )
             )
@@ -248,38 +262,36 @@ async def auto_drip_social_outreach(ctx: dict) -> dict:
         if not lead:
             return {"status": "no_pending_social_leads"}
 
-        # Extract social metadata
-        handle = lead.business_name or "@creator"
-        first_name = lead.first_name or handle.lstrip("@")
-        platform_part = (lead.source or "social_collab_instagram").replace("social_collab_", "").title()
-        niche = (lead.category or "Creator").replace("Social Collab - ", "")
+        # Extract business metadata
+        biz_name = lead.business_name or "your business"
+        platform_part = (lead.source or "social_biz_instagram").replace("social_biz_", "").title()
+        niche = lead.category or "local business"
+        research = lead.research_summary or {}
+        opps = research.get("opportunitiesDetected") or []
+        opp_hint = opps[0] if opps else "turning social media DMs into instant orders & bookings"
         bio_notes = lead.notes or ""
 
-        # Groq AI Collaboration Prompt
+        # Curiosity-first outreach: ZERO pitch, ZERO commission collab wording, sounds like a real human owner-to-owner check-in
         ai = GroqAiProvider()
         prompt = (
-            f"Write a short, friendly, direct 1-to-1 collaboration inquiry email to {handle} (a creator/studio on {platform_part}). "
-            f"Sender is {from_name} (FixHubTech / Shaliach AI). "
-            f"Their focus/bio: {bio_notes[:200]}. "
-            f"Tone: Casual, respectful, founder-to-creator peer tone. Under 65 words. Zero corporate jargon. "
-            f"Mention you saw in their bio that they are open for collaborations and brand partnerships. "
-            f"We built an autonomous client acquisition tool (Shaliach) that helps rising studios and creators pitch verified brands and clients directly instead of waiting on incoming DMs. "
-            f"Ask if they're open to seeing a quick 60-second walkthrough or discussing a partnership."
+            f"Write an ultra-short, natural curiosity-first email (under 35 words!) to the owner of {biz_name} ({niche}, found on {platform_part}). "
+            f"Context from their bio: {bio_notes[:180]}. Observation: {opp_hint}. "
+            f"Sender is {from_name}. "
+            f"RULES: Do NOT pitch services, do NOT mention AI, pricing, or 'web design packages', do NOT use clichés like 'I came across your business and noticed you could attract more customers'. "
+            f"Just ask a warm, genuine 1-2 sentence question confirming they run {biz_name} and mentioning you spotted something small on their {platform_part} customer/booking flow."
         )
 
-        default_subject = f"Quick question re: collaboration with {handle}"
+        default_subject = f"Quick question about {biz_name}"
         default_body = (
-            f"Hi {first_name},\n\n"
-            f"Came across your {platform_part} page ({handle}) and saw in your bio that you're open for collaborations.\n\n"
-            f"We built an automated outreach system (Shaliach) that helps upcoming studios and creators pitch verified brand sponsors and clients directly on autopilot, so you don't have to wait on incoming DMs.\n\n"
-            f"Would you be open to taking a look at a quick 60-second walkthrough or discussing partnering up?\n\n"
-            f"Best regards,\n{from_name}\nFixHubTech"
+            f"Hi — just curious, are you the owner of {biz_name}?\n\n"
+            f"Was checking your {platform_part} page and noticed a small thing with how customers order/reach out. Wanted to check before sending over a quick thought.\n\n"
+            f"— {from_name}"
         )
 
         try:
             gen_res = await ai.generate_outreach(
-                prospect_name=first_name,
-                company_name=handle,
+                prospect_name=biz_name,
+                company_name=biz_name,
                 industry=niche,
                 prompt_guidelines=prompt,
             )
@@ -322,15 +334,15 @@ async def auto_drip_social_outreach(ctx: dict) -> dict:
 
         # Notify Telegram
         tg = get_telegram_service()
-        esc_handle = html.escape(handle)
+        esc_biz = html.escape(biz_name)
         esc_email = html.escape(lead.email)
         esc_platform = html.escape(platform_part)
         await tg.send_message(
-            f"📨 <b>COLLAB OUTREACH SENT</b>\n\n"
-            f"👤 <b>Creator:</b> {esc_handle} ({esc_platform})\n"
+            f"📨 <b>SOCIAL BUSINESS OUTREACH SENT</b>\n\n"
+            f"🏢 <b>Business:</b> {esc_biz} ({esc_platform})\n"
             f"📧 <b>Email:</b> <code>{esc_email}</code>\n"
             f"📌 <b>Subject:</b> {html.escape(subject)}\n"
         )
 
-        logger.info(f"Sent social collab outreach to {lead.email} ({handle} on {platform_part})")
-        return {"status": "sent", "email": lead.email, "handle": handle, "platform": platform_part}
+        logger.info(f"Sent social business outreach to {lead.email} ({biz_name} on {platform_part})")
+        return {"status": "sent", "email": lead.email, "business": biz_name, "platform": platform_part}
