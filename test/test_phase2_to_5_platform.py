@@ -25,6 +25,7 @@ from app.enums import AssigneeType, CallStatus, ChannelType, CrmStatus, FollowUp
 from app.services.ai_sales_agent import detect_escalation_triggers, validate_pricing_guardrails
 from app.services.calling_service import create_livekit_access_token, evaluate_calling_eligibility
 from app.services.follow_up_service import FollowUpService
+from app.services.inbound_parser import html_to_clean_text, looks_like_html, parse_inbound_email
 from app.services.whatsapp_service import clean_mime_type, is_within_24h_window, normalize_wa_phone, verify_meta_signature
 
 
@@ -82,6 +83,19 @@ class TestAISalesAgentAndGuardrails(unittest.TestCase):
     def test_clean_mime_type_strips_codec_params(self):
         self.assertEqual(clean_mime_type("audio/ogg;codecs=opus"), "audio/ogg")
         self.assertEqual(clean_mime_type("audio/webm; codecs=opus"), "audio/webm")
+
+    def test_html_email_converted_to_clean_text(self):
+        raw_html = "<html><head><style>.a{color:red;}</style></head><body><p>Hello Joshua,</p><p>We&nbsp;want a website &amp; portal.</p></body></html>"
+        self.assertTrue(looks_like_html(raw_html))
+        cleaned = html_to_clean_text(raw_html)
+        self.assertIn("Hello Joshua,", cleaned)
+        self.assertIn("We want a website & portal.", cleaned)
+        self.assertNotIn("<p>", cleaned)
+        self.assertNotIn("color:red", cleaned)
+
+        parsed = parse_inbound_email({"from": "Owner <owner@biz.com>", "subject": "Hi", "html": raw_html})
+        self.assertNotIn("<html>", parsed["text"])
+        self.assertIn("Hello Joshua,", parsed["text"])
 
 
 class TestWhatsAppAndCallingEligibility(unittest.TestCase):

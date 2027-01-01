@@ -409,12 +409,53 @@ class WhatsAppService:
                         text_body = btn.get("title") or btn.get("id") or "[Interactive Reply]"
                     elif msg_type == "button":
                         text_body = (msg.get("button") or {}).get("text") or "[Template Button]"
+                    elif msg_type == "location":
+                        loc_obj = msg.get("location") or {}
+                        lat = loc_obj.get("latitude")
+                        lng = loc_obj.get("longitude")
+                        loc_name = loc_obj.get("name") or loc_obj.get("address") or "Shared Location"
+                        text_body = f"📍 {loc_name}" + (f" ({lat}, {lng})" if lat is not None and lng is not None else "")
+                        interactive_payload = {"location": loc_obj}
+                    elif msg_type == "contacts":
+                        shared_contacts = msg.get("contacts") or []
+                        formatted_contacts = []
+                        for sc in shared_contacts:
+                            cname = ((sc.get("name") or {}).get("formatted_name")) or "Contact"
+                            phones = [p.get("phone") for p in (sc.get("phones") or []) if p.get("phone")]
+                            formatted_contacts.append({"name": cname, "phones": phones})
+                        names_str = ", ".join(
+                            f"{fc['name']} ({fc['phones'][0]})" if fc["phones"] else fc["name"]
+                            for fc in formatted_contacts
+                        )
+                        text_body = f"👤 Shared contact: {names_str or 'Contact Card'}"
+                        interactive_payload = {"contacts": formatted_contacts}
+                    elif msg_type == "reaction":
+                        react_obj = msg.get("reaction") or {}
+                        emoji = react_obj.get("emoji") or ""
+                        target_wa_id = react_obj.get("message_id")
+                        if target_wa_id:
+                            target_msg = (
+                                await self.db.execute(
+                                    select(WhatsAppMessage).where(WhatsAppMessage.wa_message_id == target_wa_id)
+                                )
+                            ).scalar_one_or_none()
+                            if target_msg:
+                                payload_copy = dict(target_msg.interactive_payload or {})
+                                payload_copy["reaction"] = emoji or None
+                                target_msg.interactive_payload = payload_copy
+                                await self.db.commit()
+                                await publish_realtime_event(
+                                    "whatsapp.reaction",
+                                    {"conversationId": conv.id, "messageId": target_msg.id, "reaction": emoji},
+                                )
+                        processed_msgs += 1
+                        continue
                     elif msg_type in ("image", "audio", "voice", "video", "document", "sticker"):
                         media_obj = msg.get(msg_type) or {}
                         media_id = media_obj.get("id")
                         media_mime = media_obj.get("mime_type")
                         media_filename = media_obj.get("filename")
-                        text_body = media_obj.get("caption") or f"[{msg_type.title()}]"
+                        text_body = media_obj.get("caption") or ("" if msg_type in ("image", "voice", "sticker") else f"[{msg_type.title()}]")
                     else:
                         text_body = f"[{msg_type}]"
 
@@ -975,6 +1016,51 @@ class WhatsAppService:
         conv.message_count = (conv.message_count or 0) + 1
         await self.db.commit()
         return {"success": True, "messageId": row.id, "waMessageId": wa_msg_id}
+
+    async def send_reaction(
+        self,
+        conversation_id: str,
+        target_wa_message_id: str,
+        emoji: str,
+    ) -> dict[str, Any]:
+        """React to a customer WhatsApp message with an emoji (or empty string to remove)."""
+        conv = (await self.db.execute(select(Conversation).where(Conversation.id == conversation_id))).scalar_one_or_none()
+        if not conv:
+            raise NotFoundError("Conversation", conversation_id)
+        lead = (await self.db.execute(select(Lead).where(Lead.id == conv.lead_id))).scalar_one_or_none()
+        if not lead:
+            raise NotFoundError("Lead", conv.lead_id)
+
+        to_num = await self._ensure_send_allowed(conv, lead, require_window=True)
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                f"{self._graph_base()}/{self.settings.WHATSAPP_PHONE_NUMBER_ID}/messages",
+                headers=self._auth_headers(),
+                json={
+                    "messaging_product": "whatsapp",
+                    "recipient_type": "individual",
+                    "to": to_num,
+                    "type": "reaction",
+                    "reaction": {"message_id": target_wa_message_id, "emoji": emoji},
+                },
+            )
+            data = resp.json() if resp.content else {}
+            if resp.status_code >= 400:
+                err_msg = (data.get("error") or {}).get("message") or resp.text
+                raise ValidationError(f"WhatsApp reaction failed: {err_msg}")
+
+        target_msg = (
+            await self.db.execute(
+                select(WhatsAppMessage).where(WhatsAppMessage.wa_message_id == target_wa_message_id)
+            )
+        ).scalar_one_or_none()
+        if target_msg:
+            payload_copy = dict(target_msg.interactive_payload or {})
+            payload_copy["operatorReaction"] = emoji or None
+            target_msg.interactive_payload = payload_copy
+            await self.db.commit()
+
+        return {"success": True, "emoji": emoji}
 
     async def list_templates(self) -> list[dict[str, Any]]:
         if not self.settings.WHATSAPP_WABA_ID or not self.settings.WHATSAPP_ACCESS_TOKEN:

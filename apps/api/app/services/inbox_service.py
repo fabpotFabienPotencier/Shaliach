@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ..config import get_settings
+from ..models.channel_consent import ChannelConsent
 from ..models.conversation import Conversation, InboundMessage, WhatsAppMessage
 from ..models.lead import Lead
 from ..models.email import EmailMessage
@@ -20,7 +21,18 @@ from ..errors import NotFoundError, ValidationError, ErrorCode
 from ..queue import get_queue
 from .audit_service import AuditService
 from .follow_up_service import FollowUpService
+from .inbound_parser import html_to_clean_text, looks_like_html
 from .whatsapp_service import is_within_24h_window
+
+
+def _sanitize_email_text(text_body: str | None, html_body: str | None = None) -> str:
+    if text_body and not looks_like_html(text_body):
+        return text_body
+    if text_body and looks_like_html(text_body):
+        return html_to_clean_text(text_body)
+    if html_body:
+        return html_to_clean_text(html_body)
+    return text_body or ""
 
 logger = logging.getLogger("shaliach.inbox")
 
@@ -106,7 +118,7 @@ class InboxService:
                 last_msg_data = {
                     "id": last_in.id,
                     "subject": last_in.subject,
-                    "textBody": last_in.text_body,
+                    "textBody": _sanitize_email_text(last_in.text_body, last_in.html_body),
                     "receivedAt": last_in.received_at.isoformat() if last_in.received_at else None,
                     "classification": last_in.classification,
                     "isOutgoing": False,
@@ -115,7 +127,7 @@ class InboxService:
                 last_msg_data = {
                     "id": out_msg.id,
                     "subject": out_msg.subject,
-                    "textBody": out_msg.text_body,
+                    "textBody": _sanitize_email_text(out_msg.text_body, out_msg.html_body),
                     "receivedAt": (out_msg.sent_at or out_msg.created_at).isoformat() if (out_msg.sent_at or out_msg.created_at) else None,
                     "classification": None,
                     "isOutgoing": True,
@@ -189,14 +201,14 @@ class InboxService:
                 "fromName": msg.from_name,
                 "toEmail": msg.to_email,
                 "subject": msg.subject,
-                "textBody": msg.text_body,
+                "textBody": _sanitize_email_text(msg.text_body, msg.html_body),
                 "htmlBody": msg.html_body,
                 "classification": msg.classification,
                 "classificationConfidence": msg.classification_confidence,
                 "aiDraftReply": msg.ai_draft_reply,
                 "draftReply": parsed_draft,
                 "aiDraftReplyApproved": msg.ai_draft_reply_approved,
-                "quotedText": getattr(msg, "quoted_text", None),
+                "quotedText": _sanitize_email_text(getattr(msg, "quoted_text", None)) if getattr(msg, "quoted_text", None) else None,
                 "attachments": getattr(msg, "attachments", []) or [],
                 "receivedAt": msg.received_at.isoformat() if msg.received_at else None,
             })
@@ -215,7 +227,7 @@ class InboxService:
                 "fromName": em.from_name,
                 "toEmail": em.to_email,
                 "subject": em.subject,
-                "textBody": em.text_body,
+                "textBody": _sanitize_email_text(em.text_body, em.html_body),
                 "htmlBody": em.html_body,
                 "attachments": getattr(em, "attachments", []) or [],
                 "status": em.status,
@@ -224,6 +236,15 @@ class InboxService:
             }
             for em in out_res.scalars().all()
         ]
+
+        wa_consent = (
+            await self.db.execute(
+                select(ChannelConsent).where(
+                    ChannelConsent.lead_id == c.lead_id,
+                    ChannelConsent.channel == ChannelType.WHATSAPP.value,
+                )
+            )
+        ).scalar_one_or_none()
 
         whatsapp_messages = [
             {
@@ -260,6 +281,7 @@ class InboxService:
             "unreadCount": c.unread_count or 0,
             "waWindowExpiresAt": c.wa_window_expires_at.isoformat() if c.wa_window_expires_at else None,
             "within24hWindow": is_within_24h_window(c.wa_window_expires_at),
+            "whatsappConsentStatus": wa_consent.consent_status if wa_consent else "UNKNOWN",
             "messageCount": c.message_count,
             "lastMessageAt": c.last_message_at.isoformat() if c.last_message_at else None,
             "createdAt": c.created_at.isoformat() if c.created_at else None,

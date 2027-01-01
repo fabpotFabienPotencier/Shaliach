@@ -8,6 +8,8 @@ Automatically saves attachments to Cloudflare R2 storage.
 import base64
 import email
 from email import policy
+import html as html_lib
+from html.parser import HTMLParser
 import logging
 import re
 import uuid
@@ -16,6 +18,83 @@ from typing import Any
 from ..storage import StorageService
 
 logger = logging.getLogger("shaliach.inbound_parser")
+
+
+class _CleanTextHTMLParser(HTMLParser):
+    """Convert HTML email bodies into clean, readable plain text."""
+
+    _SKIP_TAGS = {"style", "script", "head", "title", "noscript", "svg"}
+    _BREAK_TAGS = {"br", "hr", "p", "div", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "section", "article"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._chunks: list[str] = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t in ("br", "hr"):
+            self._chunks.append("\n")
+        elif t == "li":
+            self._chunks.append("\n• ")
+        elif t in ("p", "div", "tr", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"):
+            self._chunks.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t in self._BREAK_TAGS:
+            self._chunks.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0 or not data:
+            return
+        self._chunks.append(data)
+
+    def get_text(self) -> str:
+        raw = "".join(self._chunks)
+        raw = raw.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ")
+        lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in raw.splitlines()]
+        cleaned = "\n".join(lines)
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+        return cleaned.strip()
+
+
+def looks_like_html(text: str | None) -> bool:
+    if not text:
+        return False
+    sample = text.lstrip()[:600].lower()
+    if sample.startswith("<!doctype") or sample.startswith("<html") or sample.startswith("<div") or sample.startswith("<table") or sample.startswith("<p"):
+        return True
+    return bool(re.search(r"<(?:html|head|body|style|div|table|tr|td|p|br|span|a)\b[^>]*>", text[:2000], re.IGNORECASE))
+
+
+def html_to_clean_text(raw_html: str | None) -> str:
+    if not raw_html:
+        return ""
+    stripped = re.sub(r"<!--[\s\S]*?-->", "", raw_html)
+    parser = _CleanTextHTMLParser()
+    try:
+        parser.feed(stripped)
+        parser.close()
+        text = parser.get_text()
+        if text:
+            return text
+    except Exception:
+        pass
+    no_style = re.sub(r"<(style|script|head)[^>]*>[\s\S]*?</\1>", "", stripped, flags=re.IGNORECASE)
+    no_tags = re.sub(r"<[^>]+>", " ", no_style)
+    return re.sub(r"\s+", " ", html_lib.unescape(no_tags)).strip()
 
 
 def _clean_email_address(raw_str: Any) -> tuple[str, str | None]:
@@ -140,6 +219,13 @@ def parse_inbound_email(
                     "path": url,
                 })
 
+        if not text_body and html_body:
+            text_body = html_to_clean_text(html_body)
+        elif looks_like_html(text_body):
+            if not html_body:
+                html_body = text_body
+            text_body = html_to_clean_text(text_body)
+
         clean_text, quoted_text = split_email_quotes(text_body)
         return {
             "from_email": email_addr,
@@ -235,6 +321,13 @@ def parse_inbound_email(
                 html_body = msg.get_content()
             except Exception:
                 html_body = msg.get_payload() or ""
+
+    if not text_body and html_body:
+        text_body = html_to_clean_text(html_body)
+    elif looks_like_html(text_body):
+        if not html_body:
+            html_body = text_body
+        text_body = html_to_clean_text(text_body)
 
     clean_text, quoted_text = split_email_quotes(text_body)
     return {

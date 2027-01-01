@@ -48,6 +48,12 @@ class StartWhatsAppChatSchema(BaseModel):
     businessName: str | None = None
 
 
+class SendReactionSchema(BaseModel):
+    conversationId: str = Field(min_length=1)
+    targetWaMessageId: str = Field(min_length=1)
+    emoji: str = ""
+
+
 @router.get("/webhook")
 async def verify_whatsapp_webhook(
     hub_mode: str | None = Query(default=None, alias="hub.mode"),
@@ -173,6 +179,19 @@ async def send_interactive(
         conversation_id=dto.conversationId,
         body_text=dto.bodyText,
         buttons=dto.buttons,
+    )
+
+
+@router.post("/send/reaction")
+async def send_reaction(
+    dto: SendReactionSchema,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return await WhatsAppService(db).send_reaction(
+        conversation_id=dto.conversationId,
+        target_wa_message_id=dto.targetWaMessageId,
+        emoji=dto.emoji,
     )
 
 
