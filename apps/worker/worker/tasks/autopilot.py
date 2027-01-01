@@ -316,7 +316,10 @@ async def auto_drip_outreach(ctx: dict) -> dict:
                     ]),
                     or_(Lead.priority.is_(None), Lead.priority != "NOT_ELIGIBLE"),
                     Lead.last_contacted_at.is_(None),
-                    or_(Lead.source.is_(None), ~Lead.source.like("social_collab_%"), ~Lead.source.like("social_biz_%")),
+                    or_(
+                        Lead.source.is_(None),
+                        and_(~Lead.source.like("social_collab_%"), ~Lead.source.like("social_biz_%")),
+                    ),
                 )
             )
             .order_by(Lead.lead_score.desc().nullslast(), Lead.created_at.desc())
