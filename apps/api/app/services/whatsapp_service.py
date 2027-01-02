@@ -925,9 +925,46 @@ class WhatsAppService:
         )
         await self._ensure_send_allowed(conv, lead, require_window=False)
 
-        tpl_payload: dict[str, Any] = {"name": template_name, "language": {"code": language_code}}
-        if components:
-            tpl_payload["components"] = components
+        # Auto-resolve exact approved language code and template body variables when not provided (e.g. manual Inbox sends)
+        resolved_lang = language_code
+        resolved_components = components
+        resolved_preview = preview_text
+        if not resolved_components or not resolved_preview:
+            try:
+                templates = await self.list_templates()
+                tpl_obj = next(
+                    (t for t in templates if t.get("name") == template_name and (t.get("status") or "").upper() == "APPROVED"),
+                    None,
+                )
+                if tpl_obj:
+                    resolved_lang = tpl_obj.get("language") or resolved_lang
+                    body_text = ""
+                    for comp in tpl_obj.get("components") or []:
+                        if (comp.get("type") or "").upper() == "BODY":
+                            body_text = comp.get("text") or ""
+                            break
+                    clean_biz = (lead.business_name or "your business").strip()
+                    if not resolved_components and body_text:
+                        named_vars = re.findall(r"\{\{([a-zA-Z_][a-zA-Z0-9_]*)\}\}", body_text)
+                        num_vars = re.findall(r"\{\{(\d+)\}\}", body_text)
+                        if named_vars:
+                            resolved_components = [
+                                {"type": "body", "parameters": [{"type": "text", "parameter_name": v, "text": clean_biz} for v in named_vars]}
+                            ]
+                            resolved_preview = resolved_preview or re.sub(r"\{\{[a-zA-Z_][a-zA-Z0-9_]*\}\}", clean_biz, body_text)
+                        elif num_vars:
+                            resolved_components = [
+                                {"type": "body", "parameters": [{"type": "text", "text": clean_biz} for _ in num_vars]}
+                            ]
+                            resolved_preview = resolved_preview or re.sub(r"\{\{\d+\}\}", clean_biz, body_text)
+                        else:
+                            resolved_preview = resolved_preview or body_text
+            except Exception as e:
+                logger.warning(f"Template auto-resolve skipped for {template_name}: {e}")
+
+        tpl_payload: dict[str, Any] = {"name": template_name, "language": {"code": resolved_lang}}
+        if resolved_components:
+            tpl_payload["components"] = resolved_components
 
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(
@@ -954,7 +991,7 @@ class WhatsAppService:
             message_type="template",
             from_number=self.settings.WHATSAPP_BUSINESS_NUMBER or self.settings.WHATSAPP_PHONE_NUMBER_ID,
             to_number=f"+{to_num}",
-            text_body=preview_text or f"[Template: {template_name}]",
+            text_body=resolved_preview or f"[Template: {template_name}]",
             template_name=template_name,
             status="sent",
             sent_by="HUMAN",
